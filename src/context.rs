@@ -1,16 +1,15 @@
 // Copyright 2026 Manuel Reyes Bravo
 // SPDX-License-Identifier: Apache-2.0
 
-//! THE AGENT'S CONTEXT IS AN INVARIANT THE GATE OWNS (0.4.3, second review).
+//! The agent's context is an invariant the gate owns.
 //!
 //! A row-level policy reads the session's context -- `current_setting('app.tenant_id')`, who is
 //! acting, whether policies apply, how names resolve -- and an agent's context is set on its role.
-//! Every review found another way to move it while the gate was looking elsewhere: SET (0.2.x),
-//! a startup parameter (0.2.12), set_config() in the statement (0.2.1), in a body or a text
-//! (0.4.2), and, in the review of 0.4.3, in a domain's CHECK that ran while a verb's parameter was
-//! BOUND, before any verb started -- the tenant stayed switched for the rest of the session.
+//! There are many ways to move it while the gate looks elsewhere: SET, a startup parameter,
+//! set_config() in the statement, in a function body or in SQL passed as text, or in a domain's
+//! CHECK that runs while a verb's parameter is bound, before any verb starts.
 //!
-//! The floor now stands for the whole session (state::floor_applies), and this is the check that
+//! The floor stands for the whole session (state::floor_applies), and this is the check that
 //! does not depend on finding the next path: the context the session STARTED with is remembered
 //! before the first statement of the agent's is judged, and every verb checks it is still the
 //! same when it starts, after it ran the agent's SQL, and before it hands back a row. If it moved,

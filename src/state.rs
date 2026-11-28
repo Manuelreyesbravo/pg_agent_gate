@@ -29,11 +29,11 @@
 //!
 //! Both are forgotten when the transaction ends, however it ends.
 //!
-//! WHAT AN ABORT TAKES FROM THE RECORD (0.2.10). The record is written in the caller's
+//! What an abort takes from the record. The record is written in the caller's
 //! transaction, and transaction control is allowed in an agent session -- a driver
 //! opens BEGIN by itself. So ROLLBACK, ROLLBACK TO SAVEPOINT, or a session that leaves
-//! without COMMIT takes rows of the record with it, refused attempts included (found
-//! by an external audit of 0.2.8). The gate cannot keep a row its caller rolls back.
+//! without COMMIT takes rows of the record with it, refused attempts included. The
+//! gate cannot keep a row its caller rolls back.
 //! It remembers, per nesting level, each row it wrote; a commit forgets them, and an
 //! abort writes the ones it takes to the server log -- outside every transaction, at
 //! LOG, which the agent's session does not receive. The record's own rows are never
@@ -100,11 +100,10 @@ pub(crate) fn proposal_running() -> bool {
     PROPOSAL.load(SeqCst) > 0
 }
 
-/// WHERE THE FLOOR STANDS IN AN AGENT SESSION (0.4.3, second review). Up to the first review of
-/// 0.4.3 the floor judged only the PROPOSAL window, and the session ran code outside it: a verb's
-/// argument bound over the extended protocol as a parameter of an agent-made domain ran the
-/// domain's CHECK when it was BOUND -- before any verb started -- and that CHECK moved
-/// app.tenant_id for the rest of the session. So the floor stands for the whole agent session,
+/// Where the floor stands in an agent session. The session runs code outside the PROPOSAL
+/// window: a verb's argument bound over the extended protocol as a parameter of an agent-made
+/// domain runs the domain's CHECK when it is BOUND -- before any verb starts -- and that CHECK
+/// could move app.tenant_id for the rest of the session. So the floor stands for the whole agent session,
 /// and steps aside only for code the gate itself runs on purpose: its own SQL (TRUSTED) and the
 /// DBA's bound assertions (CHECKING). Inside a proposal it always stands, even when the gate's
 /// SQL is nested in it. The caller asks agent_is_set() first: every other session pays nothing.
@@ -112,11 +111,12 @@ pub(crate) fn floor_applies() -> bool {
     PROPOSAL.load(SeqCst) > 0 || (TRUSTED.load(SeqCst) == 0 && CHECKING.load(SeqCst) == 0)
 }
 
-/// Depth of event-trigger functions running (0.4.3, second review). Only a superuser creates an
-/// event trigger, so its function is the DBA's code even while an agent's DDL fires it: the trial
-/// of that DDL at propose is judged as the DDL it is while that code runs -- a DDL-audit trigger's
-/// bigserial nextval() or pg_notify() refused every DDL of every allow_ddl agent. What it writes is
-/// still counted (the DDL's backstop), and everything else the floor stops is still stopped.
+/// Depth of event-trigger functions running. Only a superuser creates an event trigger, so its
+/// function is the DBA's code even while an agent's DDL fires it: the trial of that DDL at propose
+/// is judged as the DDL it is while that code runs. Judged as a read, a DDL-audit trigger's
+/// bigserial nextval() or pg_notify() would refuse every DDL of every allow_ddl agent. What it
+/// writes is still counted (the DDL's backstop), and everything else the floor stops is still
+/// stopped.
 static EVENT_TRIGGER: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn event_trigger_enter() {
@@ -191,7 +191,7 @@ pub(crate) fn proposal() -> Guard {
     enter(&PROPOSAL)
 }
 
-/// WHAT THE AGENT'S SQL IS, WHILE IT RUNS (0.4.3). The floor under the checks (hooks.rs) stops a
+/// What the agent's SQL is, while it runs. The floor under the checks (hooks.rs) stops a
 /// built-in that changes state outside rows by what the statement is: nextval() is how an INSERT
 /// numbers its rows, and the same call in a read changes what the record says did not change.
 /// 0 = not known yet, judged as a read (the strictest); then RUNNING_READ, _WRITE or _DDL.
@@ -200,8 +200,8 @@ pub(crate) const RUNNING_READ: u32 = 1;
 pub(crate) const RUNNING_WRITE: u32 = 2;
 pub(crate) const RUNNING_DDL: u32 = 3;
 /// The run of an allow_ddl agent's DDL at PROPOSE, rolled back: proposing changes nothing, so the
-/// floor judges it as a read -- a sequence does not roll back with it (review of 0.4.2: a DEFAULT
-/// nextval() over 10 rows advanced a DBA's sequence by proposing alone).
+/// floor judges it as a read: a sequence does not roll back with it, so a DEFAULT nextval()
+/// would advance a DBA's sequence by proposing alone.
 pub(crate) const RUNNING_TRIAL: u32 = 4;
 
 pub(crate) fn running_kind() -> u32 {

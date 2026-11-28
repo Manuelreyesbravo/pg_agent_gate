@@ -1,19 +1,19 @@
 // Copyright 2026 Manuel Reyes Bravo
 // SPDX-License-Identifier: Apache-2.0
 
-//! WHAT AN AGENT'S DDL REACHES (0.4.3, second review).
+//! What an agent's DDL reaches.
 //!
 //! An allow_ddl agent's DDL runs with the agent's rights, and PostgreSQL lets those rights reach
 //! objects of other roles: the owner of a type or a schema may DROP it with CASCADE, which takes
 //! every table built on it; the owner of a schema may drop any object in it; DROP DOMAIN ... CASCADE
 //! drops a column of another role's table; ALTER TYPE ... RENAME VALUE changes what every row of
-//! another role's table says. The review of 0.4.3 measured 70 rows of a DBA's tables gone and a
-//! DBA's column dropped, each recorded as a DDL of 0 rows. And an agent's TEMPORARY table answers
+//! another role's table says, and each would be recorded as a DDL of 0 rows. And an agent's
+//! TEMPORARY table answers
 //! first, in the agent's own session, for a name a DBA's policy helper does not qualify: PostgreSQL
 //! searches pg_temp before the path for relations and types, whatever search_path says, and an
-//! agent read another tenant's rows with no SET at all.
+//! agent could read another tenant's rows with no SET at all.
 //!
-//! ONE RULE: AN AGENT'S DDL AFFECTS ONLY WHAT THE AGENT OWNS. It is judged where PostgreSQL does the
+//! One rule: an agent's DDL affects only what the agent owns. It is judged where PostgreSQL does the
 //! work, not by reading the statement (which a CASCADE does not spell out):
 //!   * every object PostgreSQL drops is judged as it is dropped (OAT_DROP, the object still in the
 //!     catalog): one whose owner is not a role whose privileges the agent has stops the DDL --
@@ -23,17 +23,17 @@
 //!     depends on it: a column, a table, a domain or a function of another role stops it. A GRANT,
 //!     an ALTER ... OWNER or a COMMENT changes who may use a type, not what its values are;
 //!   * every function the DDL redefines (CREATE OR REPLACE, ALTER FUNCTION) is noted and judged
-//!     the same way (third review of 0.4.3): an index, a CHECK, a generated column, a view, a
-//!     policy, a trigger or a function of another role's built on it stops it. CREATE OR REPLACE of
-//!     an agent's IMMUTABLE function had left a DBA's expression index and stored column computing
-//!     what the function no longer computes, and the DBA's own inserts failing its CHECK. A RENAME
+//!     the same way: an index, a CHECK, a generated column, a view, a policy, a trigger or a
+//!     function of another role's built on it stops it. CREATE OR REPLACE of an agent's IMMUTABLE
+//!     function would leave a DBA's expression index and stored column computing what the
+//!     function no longer computes, and the DBA's own inserts failing its CHECK. A RENAME
 //!     or a SET SCHEMA changes a name, not what is computed, and is not judged;
 //!   * every relation, trigger, constraint, policy or rule the DDL creates must be the agent's: an
 //!     index on an agent's partitioned table is created on every partition, and one built on a
-//!     DBA's partition made the DBA's own inserts fail (third review). A trigger PostgreSQL makes
+//!     DBA's partition can make the DBA's own inserts fail. A trigger PostgreSQL makes
 //!     for a foreign key (internal) is how a REFERENCES privilege the DBA granted works, and passes;
 //!   * a table the DDL takes out of an inheritance tree (DETACH PARTITION, NO INHERIT) must be the
-//!     agent's: detaching a DBA's partition from the agent's table rewrote the DBA's catalog row;
+//!     agent's: detaching a DBA's partition from the agent's table rewrites the DBA's catalog row;
 //!   * an object in the session's temporary schema stops it: an agent does not create temporary
 //!     objects, so no name in the agent's session resolves to something the agent put first;
 //!   * a sequence the DDL created may be numbered by it at propose -- serial, like an identity
