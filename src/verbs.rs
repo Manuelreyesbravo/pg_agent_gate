@@ -173,14 +173,14 @@ fn not_from_inside() {
 /// very transaction id the question is about.
 fn begin_verb() {
     not_from_inside();
-    // ONLY UNDER READ COMMITTED. Under REPEATABLE READ or SERIALIZABLE every statement of the
+    // Only under READ COMMITTED. Under REPEATABLE READ or SERIALIZABLE every statement of the
     // transaction reads from the snapshot of its first one: the gate's check that a proposal was
     // not committed already, and the agent's own configuration (max_rows, allow_ddl, bindings),
     // would be read as they were when the agent began -- not as other sessions have since left
-    // them. Measured (external audit of 0.2.8, GATE-04/05; tests/isolation.sh): four sessions that
-    // opened REPEATABLE READ before any commit each committed the same charge, and a max_rows
-    // lowered by the DBA did not reach an open transaction. An agent controls its connections and
-    // their isolation level, so the gate refuses rather than trusting it.
+    // them. Sessions that opened REPEATABLE READ before any commit could each commit the same
+    // proposal, and a max_rows the DBA lowered would not reach an open transaction
+    // (tests/isolation.sh). An agent controls its connections and their isolation level, so the
+    // gate refuses rather than trusting it.
     let level = unsafe { pg_sys::XactIsoLevel };
     if level != pg_sys::XACT_READ_COMMITTED as i32 {
         let name = match level as u32 {
@@ -195,11 +195,11 @@ fn begin_verb() {
              snapshot older than other sessions' commits"
         );
     }
-    // NOT IN A READ-ONLY TRANSACTION (third review of 0.4.3). Every verb writes its proposal and its
-    // outcome to the record before anything else, so in a transaction opened READ ONLY -- pgjdbc's
+    // Not in a read-only transaction. Every verb writes its proposal and its outcome to the
+    // record before anything else, so in a transaction opened READ ONLY -- pgjdbc's
     // setReadOnly(true), Spring's @Transactional(readOnly = true), a hot standby -- even a read
-    // failed on the gate's own INSERT, with PostgreSQL's error about a table the agent never named.
-    // The gate says so itself: a proposal that cannot be recorded is not made.
+    // would fail on the gate's own INSERT, with PostgreSQL's error about a table the agent never
+    // named. The gate says so itself: a proposal that cannot be recorded is not made.
     if unsafe { pg_sys::XactReadOnly } {
         error!(
             "pg_agent_gate: the verbs do not run in a read-only transaction: every proposal, a read \
@@ -333,8 +333,8 @@ fn propose_one(sql: &str, intent: &str, params: Option<Vec<Option<String>>>) -> 
     if intent.trim().chars().count() < 3 {
         error!("pg_agent_gate: say what the proposal is for (intent); it stays in the record");
     }
-    // The record is append-only, so what goes into it is bounded (0.2.14, external audit GATE-15):
-    // 30 MB of SQL and 5 MB of intent were accepted and kept.
+    // The record is append-only, so what goes into it is bounded: anything accepted here is
+    // kept for good.
     let max_sql = crate::MAX_PROPOSAL_BYTES.get().max(0) as usize;
     let max_intent = crate::MAX_INTENT_BYTES.get().max(0) as usize;
     let params_len: usize = params.as_ref().map_or(0, |p| {
@@ -592,12 +592,11 @@ fn xact_tuples() -> Option<i64> {
     .flatten()
 }
 
-/// A ROW MOVED TO ANOTHER PARTITION IS ONE ROW (fourth review of 0.4.3). An UPDATE that changes a
-/// partition key deletes the row from one partition and inserts it into another, and the tuple
-/// counters record exactly that: a delete and an insert, and no update. 0.4.3 counted each such row
-/// twice -- an UPDATE of 6 rows from October into November was aborted under a max_rows of 10, the
-/// refusal blaming a trigger, cascade, rule or function the table did not have -- so any UPDATE of
-/// a partition key was refused above half the limit.
+/// A row moved to another partition is one row. An UPDATE that changes a partition key deletes
+/// the row from one partition and inserts it into another, and the tuple counters record exactly
+/// that: a delete and an insert, and no update. Counted as they come, each moved row would count
+/// twice, and an UPDATE of a partition key over half of max_rows would be refused, the refusal
+/// blaming a trigger, cascade, rule or function the table does not have.
 ///
 /// How many rows the statement moved is not counted anywhere, so it is bounded from what is: each
 /// row the UPDATE named (`processed`) was either updated in place -- one update in the counters --
@@ -661,11 +660,11 @@ fn relocated_rows(before: &Relocation, after: &Relocation, processed: i64) -> i6
         .max(0)
 }
 
-/// THE SAME BACKSTOP FOR A DDL (0.4.3), per relation. A schema change runs code over rows -- a
+/// The same backstop for a DDL, per relation. A schema change runs code over rows -- a
 /// DEFAULT or a CHECK added to a table that has some, an index expression, a range type's
-/// support function in an index build -- and up to 0.4.2 nothing it changed was counted: an
-/// allow_ddl agent's ALTER TABLE ... DEFAULT over a DBA's volatile function deleted 20 rows of
-/// another table under a max_rows of 2, recorded as a ddl of 0 rows (review of 0.4.2). Rows of the
+/// support function in an index build -- and what that code changes must be counted too:
+/// otherwise an allow_ddl agent's ALTER TABLE ... DEFAULT over a DBA's volatile function could
+/// delete rows of another table and be recorded as a ddl of 0 rows. Rows of the
 /// relations the DDL itself creates are its own (a CREATE TABLE AS fills one, a table rewrite
 /// writes a new heap), so the count is taken over the relations that existed before it: their
 /// counters, keyed by OID, before the statement; their sum since, after it.
@@ -716,12 +715,11 @@ fn execute(proposal: i64, mode: Mode) -> Value {
     // a row lock needs a transaction id, which a commit is about to spend
     // anyway; reads keep using read-only SPI so they still spend none.
     //
-    // OWNERSHIP FIRST, WITHOUT A LOCK (0.2.12). The lock used to come first and the owner check after:
-    // another agent could hold a proposal's row lock from an open transaction and block its owner,
-    // and every refused attempt was recorded as an execution of the owner's proposal -- rows in
-    // someone else's record -- and named the owner (external audit of 0.2.8, GATE-06). A proposal
-    // that does not exist and one that belongs to another agent now get the same answer, and only
-    // the server log tells them apart.
+    // Ownership first, without a lock. With the lock first, another agent could hold a
+    // proposal's row lock from an open transaction and block its owner, and each refused attempt
+    // would be recorded as an execution of the owner's proposal -- rows in someone else's record,
+    // naming the owner. A proposal that does not exist and one that belongs to another agent get
+    // the same answer, and only the server log tells them apart.
     let peek: Option<JsonB> = read_internal::<JsonB>(
         "select agent_gate_internal._load_proposal($1)",
         &[proposal.into()],
@@ -731,7 +729,7 @@ fn execute(proposal: i64, mode: Mode) -> Value {
         .as_ref()
         .and_then(|j| j.0["agent"].as_str().map(str::to_string));
     // A proposal made under an earlier registration of this name belongs to that registration, not
-    // to this one (0.2.14, external audit GATE-13): the same answer as another agent's.
+    // to this one: the same answer as another agent's.
     let earlier = peek.as_ref().and_then(|j| j.0["predates_agent"].as_bool()) == Some(true);
     if owner.as_deref() != Some(who.agent.as_str()) || earlier {
         log!(
@@ -825,9 +823,9 @@ fn execute(proposal: i64, mode: Mode) -> Value {
             json!(null),
         );
     }
-    // What dry_run showed must be what commit keeps (0.2.14, external audit GATE-09): DateStyle,
-    // standard_conforming_strings and the rest decide how the statement reads its literals and
-    // writes its values, and the session may change them between the two calls.
+    // What dry_run showed must be what commit keeps. DateStyle, standard_conforming_strings and
+    // the rest decide how the statement reads its literals and writes its values, and the session
+    // may change them between the two calls.
     if let Some(changed) = p["settings_changed"].as_str() {
         return refuse_execution(
             &who,
@@ -882,15 +880,15 @@ fn execute(proposal: i64, mode: Mode) -> Value {
         None
     };
 
-    // THE WRITE BUDGET (0.4.0). max_rows bounds one proposal; an agent that loops split a write
-    // it was refused into slices that each fit (agent-gate-demo/compare: a 6-row table emptied
-    // in two legal commits, 5 + 1). So an agent's writes are also counted against a budget per
+    // The write budget. max_rows bounds one proposal, but an agent that loops can split a write
+    // it was refused into slices that each fit (a 6-row table emptied in two legal commits,
+    // 5 + 1). So an agent's writes are also counted against a budget per
     // window, from the record of what it already kept. Read HERE, before the subtransaction: on
     // commit the agent's row is locked, and a lock taken inside the subtransaction would be
     // released when a guard aborts it. dry_run reads without the lock and reports the same
     // verdict. Only agents have a budget; a human using the gate on purpose has none.
     // Ok(Some((budget, used))), Ok(None) = no budget applies, Err(()) = it could not be read.
-    // A DDL's budget too (0.4.3): what it changes in tables that existed before it is counted.
+    // A DDL counts against it too: what it changes in tables that existed before it.
     let budget: Result<Option<(i64, i64)>, ()> = if kind != Kind::Read && who.is_agent {
         let q = "select agent_gate_internal._budget($1, $2)";
         let found: Option<JsonB> = if mode == Mode::Commit {
@@ -945,10 +943,10 @@ fn execute(proposal: i64, mode: Mode) -> Value {
                                 .update(statement.as_str(), Some((cap + 1) as _), &args)
                                 .expect("the read failed");
                         }
-                        // A write through SPI directly: a MERGE that RETURNs rows -- the gate adds
-                        // RETURNING to show before and after -- answers SPI_OK_MERGE_RETURNING (19,
-                        // PostgreSQL 17), which pgrx 0.19 does not know, and every MERGE aborted with
-                        // "unrecognized SPI status code: 19" (second review of 0.4.3).
+                        // A write goes through SPI directly: a MERGE that returns rows -- the gate
+                        // adds RETURNING to show before and after -- answers SPI_OK_MERGE_RETURNING
+                        // (19, PostgreSQL 17), which pgrx 0.19 does not know and rejects as an
+                        // unrecognized SPI status code.
                         Kind::Write => unsafe { crate::exec::spi_write(statement.as_str(), &args) },
                         Kind::Ddl => {
                             client
@@ -1000,8 +998,8 @@ fn execute(proposal: i64, mode: Mode) -> Value {
                     }
                 }
                 if kind == Kind::Write && rows.processed as i64 > max_rows {
-                    // No number in the refusal (0.4.0): "may touch at most N" told a looping model
-                    // the size of the slice to cut. The agent can still ask discover() for its limit.
+                    // No number in the refusal: "may touch at most N" tells a looping model the
+                    // size of the slice to cut. The agent can still ask discover() for its limit.
                     abort = Some(format!(
                         "it touched {} rows, more than this agent may change in one statement",
                         rows.processed
