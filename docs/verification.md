@@ -10,7 +10,7 @@ It has seven verbs, and in a session that belongs to an agent **nothing else
 reaches the data** -- not `DELETE`, not `DO`, not `COPY`, not `PREPARE`.
 (`SHOW`, transaction control, `DISCARD`, `DEALLOCATE`, `RESET` and the settings
 an agent may `SET` still run: see
-[What it does not cover](#what-it-does-not-cover).) The database verifies every
+[What it does not cover](limits.md#what-it-does-not-cover).) The database verifies every
 proposal against itself, runs it with the agent's own privileges, and keeps the
 record.
 

@@ -28,7 +28,7 @@ you in the CHANGELOG unless you prefer otherwise.
 Anything that lets a session registered as an agent execute SQL other than the
 gate's verbs, get a proposal past verification that should not pass, change
 more rows than its `max_rows`, move the context its row-level policies read,
-or alter the record. The [threat model](README.md#threat-model) says what is in
+or alter the record. The [threat model](docs/threat-model.md#threat-model) says what is in
 scope; what it lists as trusted or not covered is known, but a clearer way to
 explain it is welcome too.
 

@@ -70,6 +70,6 @@ allow-list breach checks, the discover/propose parity). `tests/fuzz.py` says pla
 and does not catch.
 
 Two of these suites were green while a hole was open: see
-[what found the 0.2.1 fixes](#what-found-the-021-fixes). A green suite is a
+[what found the 0.2.1 fixes](measurements.md#what-found-the-021-fixes). A green suite is a
 claim about the cases it has, which is why the threat model below says what is
 not covered.
