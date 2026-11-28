@@ -55,7 +55,7 @@ pub(crate) static MAX_INTENT_BYTES: GucSetting<i32> = GucSetting::<i32>::new(65_
 ///
 /// * `fast` (default): attempts ride on an asynchronous commit. A server crash
 ///   inside the walwriter's window can lose the record of an attempt that
-///   changed nothing. pgaudit's log is not fsynced either.
+///   changed nothing.
 /// * `durable`: every record pays its own flush.
 #[allow(non_camel_case_types)]
 #[derive(pgrx::PostgresGucEnum, Clone, Copy, PartialEq, Eq, Debug)]

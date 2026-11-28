@@ -445,7 +445,7 @@ A server crash before the log line is written loses it, as it would lose any.
 * **`fast` (default):** the record of an *attempt* -- a proposal, a dry run, a
   read, a refusal, anything that changed no data -- rides on an asynchronous
   commit. A server crash inside the WAL writer's window can lose the record of
-  an attempt that changed nothing. (pgaudit's log is not fsynced either.)
+  an attempt that changed nothing.
 * **`durable`:** every record pays its own flush -- so `propose` + `commit` pay
   two, and `propose_and_commit` pays **one**: the proposal and its execution ride
   on the same commit. Counted, not inferred: `tests/flushes.sh` reads the WAL
