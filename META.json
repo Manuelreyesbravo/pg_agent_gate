@@ -1,7 +1,7 @@
 {
    "name": "pg_agent_gate",
    "abstract": "Agents propose, PostgreSQL decides: a native gate between LLM agents and the database",
-   "description": "With pg_agent_gate an LLM agent proposes one SQL statement instead of running it; PostgreSQL checks it against its own parser, catalog and privileges, shows the exact before/after of every affected row, runs it under the agent's own rights, and records every proposal and refusal append-only. Session-level hooks make the gate the only way in.",
+   "description": "With pg_agent_gate an LLM agent proposes one SQL statement instead of running it; PostgreSQL checks it against its own parser, catalog and privileges, shows the before/after of the rows the statement writes, runs it under the agent's own rights, and records every proposal and refusal append-only. Once the library is loaded, hooks in the server leave a non-superuser agent session no other way to the data.",
    "version": "0.4.4",
    "maintainer": [
       "Manuel Reyes Bravo <manuelreyesbravo@gmail.com>"
