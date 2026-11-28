@@ -42,10 +42,10 @@ pub(crate) static MAX_RESULT_ROWS: GucSetting<i32> = GucSetting::<i32>::new(100)
 /// many seconds it is no longer allowed to stand in for a fresh one.
 pub(crate) static PROPOSAL_TTL_SECONDS: GucSetting<i32> = GucSetting::<i32>::new(900);
 
-/// The largest proposal, SQL plus parameters, in bytes (0.2.14). The record is append-only.
+/// The largest proposal, SQL plus parameters, in bytes. The record is append-only.
 pub(crate) static MAX_PROPOSAL_BYTES: GucSetting<i32> = GucSetting::<i32>::new(1_048_576);
 
-/// The largest intent, in bytes (0.2.14).
+/// The largest intent, in bytes.
 pub(crate) static MAX_INTENT_BYTES: GucSetting<i32> = GucSetting::<i32>::new(65_536);
 
 /// How durable the record of an ATTEMPT is -- a proposal, a dry run, a read, a
@@ -200,13 +200,13 @@ pub(crate) fn startup_parameter_not_settable() -> Option<String> {
 
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
-    // A CLIENT MAY NOT SET agent_gate.* AT CONNECTION START (0.2.12). Loaded through
-    // session_preload_libraries -- the mode register_agent configures when the library is not
+    // A client may not set agent_gate.* at connection start. Loaded through
+    // session_preload_libraries -- what register_agent sets up when the library is not
     // preloaded -- the gate's settings do not exist yet when the startup packet is read: a client's
     // `-c agent_gate.agent=` becomes a placeholder whose source (PGC_S_CLIENT) outranks the value
-    // the registrar put on the role, and the definition below cannot adopt it. The session started
-    // with no agent, and every statement ran ungated and unrecorded (external audit of 0.2.8,
-    // GATE-01). Preloaded at server start the same attempt is a FATAL already; here it is made one.
+    // the registrar put on the role, and the definition below cannot adopt it. The session would
+    // start with no agent, every statement ungated and unrecorded. Preloaded at server start the
+    // same attempt is already FATAL; here it is made one.
     unsafe {
         if !pg_sys::process_shared_preload_libraries_in_progress {
             let client = pg_sys::GucSource::PGC_S_CLIENT;
@@ -494,10 +494,9 @@ mod tests {
         );
     }
 
-    /// The positive half of the control, missing at first: the two tests above
-    /// both run in transactions that already wrote, so they passed with the
-    /// relaxation never happening at all. Found by the criteria harness, whose
-    /// fast read cost the same as a durable one.
+    /// The positive half of the control: the two tests above both run in
+    /// transactions that already wrote, so they would pass even if the
+    /// relaxation never happened.
     #[pg_test]
     fn an_attempt_in_a_clean_transaction_is_relaxed() {
         let p = crate::verbs::propose("select 1", "an attempt before anything was written", None).0;
