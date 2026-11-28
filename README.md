@@ -1,7 +1,7 @@
 # pg_agent_gate
 
 [![verify](https://github.com/Manuelreyesbravo/pg_agent_gate/actions/workflows/verify.yml/badge.svg)](https://github.com/Manuelreyesbravo/pg_agent_gate/actions/workflows/verify.yml)
-[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/LICENSE)
 ![PostgreSQL 18 and 19](https://img.shields.io/badge/PostgreSQL-18%20%7C%2019-336791.svg)
 
 **Agents propose, PostgreSQL decides.**
@@ -92,9 +92,9 @@ The full list: [threat model](https://github.com/Manuelreyesbravo/pg_agent_gate/
 [Notes for extension authors](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/docs/notes-for-extension-authors.md)
 
 ## License
-Apache License 2.0 -- see [LICENSE](LICENSE). Copyright 2026 Manuel Reyes Bravo.
+Apache License 2.0 -- see [LICENSE](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/LICENSE). Copyright 2026 Manuel Reyes Bravo.
 
-The name is not licensed with the code: see [TRADEMARK.md](TRADEMARK.md).
-Security reports: [SECURITY.md](SECURITY.md). Contributions:
-[CONTRIBUTING.md](CONTRIBUTING.md).
+The name is not licensed with the code: see [TRADEMARK.md](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/TRADEMARK.md).
+Security reports: [SECURITY.md](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/SECURITY.md). Contributions:
+[CONTRIBUTING.md](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/CONTRIBUTING.md).
 
