@@ -64,9 +64,8 @@ pub(crate) struct Verdict {
     /// The TOP-LEVEL statement is INSERT, UPDATE, DELETE or MERGE without a
     /// RETURNING of its own, so the gate may add one to show before/after.
     ///
-    /// Not the same as `kind == Write`, and the difference was a bug: a SELECT
-    /// whose CTE writes IS a write, and `SELECT ... RETURNING` is a syntax
-    /// error. Found by the control case of the criteria harness.
+    /// Not the same as `kind == Write`: a SELECT whose CTE writes is a write,
+    /// and `SELECT ... RETURNING` is a syntax error.
     pub append_returning: bool,
     pub estimated_rows: Option<f64>,
     pub checks: Vec<Check>,
@@ -201,12 +200,12 @@ pub(crate) fn verify(
             );
             return v;
         }
-        // DDL IS AN ALLOWLIST (0.2.12): statements that change the schema, and nothing else. Every
-        // other utility used to fall into "ddl" and run for an allow_ddl agent with no row limit: a DO
-        // block deleted 50 rows under max_rows 5, a SET moved the tenant a row-level policy reads, SET
-        // ROLE changed who was acting (external audit of 0.2.8, GATE-07). TRUNCATE empties a table
-        // without counting a row, LOCK holds others, LISTEN/NOTIFY/LOAD/COPY reach outside: none of
-        // them is a schema change, and what is not named here is refused.
+        // DDL is an allowlist: statements that change the schema, and nothing else. Any other
+        // utility would run for an allow_ddl agent with no row limit: a DO block can delete rows
+        // past max_rows, a SET can move the tenant a row-level policy reads, SET ROLE changes who is
+        // acting. TRUNCATE empties a table without counting a row, LOCK holds others,
+        // LISTEN/NOTIFY/LOAD/COPY reach outside: none of them is a schema change, and what is not
+        // named here is refused.
         t if is_schema_change(t) => Kind::Ddl,
         other => {
             v.check(
@@ -236,11 +235,11 @@ pub(crate) fn verify(
     let _kind = state::kind_scope();
     state::set_running_kind(running(kind));
 
-    // 3. The analyzed and rewritten tree, BEFORE anything is planned. The order is the fix of
-    // 0.2.6: up to 0.2.5 the EXPLAIN came first, and the planner constant-folds an IMMUTABLE call
-    // with constant arguments -- and estimates a STABLE one -- by RUNNING it. A SECURITY DEFINER
-    // function ran as its owner before no_opaque_function refused it, and what it raised came back
-    // in the `resolves` detail (tests/plan_time.sh). The analyzer and the rewriter resolve names
+    // 3. The analyzed and rewritten tree, BEFORE anything is planned. The order matters: the
+    // planner constant-folds an IMMUTABLE call with constant arguments -- and estimates a STABLE
+    // one -- by RUNNING it, so with the EXPLAIN first a SECURITY DEFINER function would run as its
+    // owner before no_opaque_function refused it, and what it raised would come back in the
+    // `resolves` detail (tests/plan_time.sh). The analyzer and the rewriter resolve names
     // and types, expand views and add row-level policies, and execute nothing; every refusal below
     // is decided on that tree, so a function the gate refuses is never called.
     //
@@ -258,9 +257,8 @@ pub(crate) fn verify(
     // A user function's body is not in this tree, so it could call set_config or write rows no one
     // counts. If it is volatile or SECURITY DEFINER, no_opaque_function below refuses the statement.
     // CREATE TABLE AS and SELECT INTO -- and CREATE MATERIALIZED VIEW, the same node -- are DDL
-    // that RUN a query, and up to 0.4.1 the DDL branch only ran it: its query was never walked. Over
-    // a CTE that deletes, an allow_ddl agent deleted every row of a table with no max_rows, no budget
-    // and no count, and the record said ddl (review of 2026-11-05). That query is now judged on its
+    // that RUN a query. Run without a walk, a query over a CTE that deletes would empty a table
+    // with no max_rows, no budget and no count, recorded as ddl. So that query is judged on its
     // analyzed and rewritten tree, like a read, before anything runs; the rest of a DDL still runs
     // in a subtransaction that is rolled back.
     let runs_a_query =
@@ -385,12 +383,12 @@ pub(crate) fn verify(
                 }
             }
         }
-        // SQL IN A TEXT ARGUMENT (0.4.2, review of 2026-11-05). A built-in is vetted because it does
+        // SQL in a text argument. A built-in is vetted because it does
         // what its documentation says, and some say they run a query given as text: query_to_xml(),
         // ts_stat(), ts_rewrite(), the *_to_xml() family, tablefunc's crosstab(). That query is parsed
-        // and run while the gate steps aside, so nothing above saw it: set_config() inside it moved
-        // the tenant while the same statement read, and nextval() inside it advanced a sequence from
-        // a read. The class is refused by what the function IS (its C entry point), not by its name:
+        // and run while the gate steps aside, so nothing above sees it: set_config() inside it can
+        // move the tenant while the same statement reads, and nextval() inside it advances a
+        // sequence from a read. The class is refused by what the function IS (its C entry point), not by its name:
         // see hidden_sql_function and the list in SQL_FROM_TEXT.
         match opaque_function(&tree.funcs) {
             Err(why) => {
@@ -449,13 +447,13 @@ pub(crate) fn verify(
                 );
             }
         }
-        // A READ CHANGES NOTHING (0.2.14, external audit GATE-11). Built-ins are vetted above
-        // because they do what their documentation says -- and some say they change state: a read
-        // that called nextval() advanced a sequence 100,000 times and the record said outcome=read,
-        // nothing changed. Those are refused in a read. In a write or a DDL, nextval() is the
-        // write's business (an INSERT's default calls it), but what changes state outside the rows
-        // the gate counts -- a large object, a session lock, setval() -- is refused there too
-        // (0.4.3). The floor (hooks::floor) stops the same list wherever it is reached.
+        // A read changes nothing. Built-ins are vetted above because they do what their
+        // documentation says -- and some say they change state: a read that calls nextval()
+        // advances a sequence while the record says outcome=read, nothing changed. Those are
+        // refused in a read. In a write or a DDL, nextval() is the write's business (an INSERT's
+        // default calls it), but what changes state outside the rows the gate counts -- a large
+        // object, a session lock, setval() -- is refused there too. The floor (hooks::floor) stops
+        // the same list wherever it is reached.
         let (name, read) = if kind == Kind::Read {
             ("read_changes_nothing", true)
         } else {
@@ -513,18 +511,18 @@ pub(crate) fn verify(
         }
     }
     if kind == Kind::Ddl {
-        // THE TRIAL IS EXECUTION (0.4.3). The DDL runs here, at propose, with everything it reaches:
+        // The trial is execution. The DDL runs here, at propose, with everything it reaches:
         // a default over the table's rows, a CHECK, an index expression, a range type's support
-        // function. Up to 0.4.2 it ran outside the executing window, so a utility one of those
-        // reached was not refused as nested: an allow_ddl agent's subtype_diff ran `SET
-        // app.tenant_id` from a GiST build and raised the other tenant's row into this check's
-        // detail (review of 0.4.2). It runs as the commit runs it now: in the window, with the
-        // statement itself the one utility allowed, under the floor. So what it raises is what
-        // the agent's own rights and tenant can read, and the detail can be returned.
+        // function. It runs as the commit runs it: in the executing window, with the statement
+        // itself the one utility allowed, under the floor. Outside the window a utility one of
+        // those reached would not be refused as nested: a subtype_diff could `SET app.tenant_id`
+        // from a GiST build and raise the other tenant's row into this check's detail. In it, what
+        // it raises is what the agent's own rights and tenant can read, and the detail can be
+        // returned.
         // At propose (`estimate`) the run is a trial that is rolled back, and the floor judges it as
         // such: nextval() is stopped there as in a read. Re-verified at commit, it runs as a DDL.
         //
-        // WHAT IT REACHES (second review of 0.4.3, reach.rs): an object it drops -- by name, through a
+        // What it reaches (reach.rs): an object it drops -- by name, through a
         // CASCADE or as the owner of the schema -- that is not the agent's own, a temporary object,
         // and an ALTER of a type that another role's table or function is made of stop the trial,
         // and with it the proposal: the same judgment runs again when the commit runs it for real.
@@ -572,7 +570,7 @@ pub(crate) fn verify(
         };
         let args = text_args(params);
         // The planner folds an IMMUTABLE call and estimates a STABLE one by running it: the EXPLAIN
-        // is execution too (0.4.3), in the executing window with only itself as the utility allowed.
+        // is execution too, in the executing window with only itself as the utility allowed.
         match in_subxact(
             || {
                 let _executing = state::executing_verified();
@@ -589,11 +587,10 @@ pub(crate) fn verify(
                 }
                 // The estimate comes from statistics gathered over the whole table, beneath
                 // row-level security and beneath a view: an agent that sees none of a value's rows
-                // would read how many another tenant has (measured: 34 against 1 for an absent
-                // value). So it is given only when the agent could read in full every relation the
-                // tree AND the plan touch -- the plan too, because the planner inlines a SQL
-                // function after the tree was built (0.2.8: 34 through such a helper, 1156 through
-                // two of them joined). Fail closed: a lookup that failed withholds it.
+                // would read how many another tenant has. So it is given only when the agent could
+                // read in full every relation the tree AND the plan touch -- the plan too, because
+                // the planner inlines a SQL function after the tree was built. Fail closed: a lookup
+                // that failed withholds it.
                 if estimate {
                     let hidden =
                         rows_hidden_from_agent(&tree_relations, &plan_relations).unwrap_or(true);
@@ -711,7 +708,7 @@ fn amplifying_object(targets: &[pg_sys::Oid], allowed: &[u32]) -> Result<Option<
 
 /// The C entry points (prosrc of a LANGUAGE internal or C function) that parse and run SQL given
 /// to them as text, or built from a name, through SPI -- where the hooks step aside, because the
-/// statement that called them is already the gate's to run. Derived (0.4.2) from the PostgreSQL
+/// statement that called them is already the gate's to run. Derived from the PostgreSQL
 /// source, not from a list of names: every SQL-callable function whose implementation reaches
 /// SPI_execute, SPI_prepare or SPI_cursor_open/find with text it did not write itself.
 ///   * src/backend/utils/adt/xml.c: query_to_xml, query_to_xmlschema, query_to_xml_and_xmlschema
@@ -767,18 +764,18 @@ pub(crate) const CONTEXT_PARAMETERS: &[&str] = &[
     "session_replication_role",
 ];
 
-/// A parameter a function's SET clause may set and still be vouched for (0.4.3). What a SET clause
+/// A parameter a function's SET clause may set and still be vouched for. What a SET clause
 /// must not do is move the context the agent's policies read while the body runs: a custom
 /// parameter (`app.tenant_id`, `agent_gate.*`: the ordinary way to separate tenants, and no list
 /// can name the ones an application invents) or one of CONTEXT_PARAMETERS. Everything else a
 /// built-in parameter sets is how the body runs -- work_mem, jit, plan_cache_mode, search_path --
-/// and 0.4.2, which allowed only what an agent may set itself, refused every read of a table whose
-/// policy function pinned plan_cache_mode (review of 0.4.2). An agent's own allowlist still passes.
+/// and refusing those would refuse every read of a table whose policy function pins, say,
+/// plan_cache_mode. An agent's own allowlist still passes.
 ///
-/// A DOTTED NAME IS NOT ALWAYS CONTEXT (second review of 0.4.3). 0.4.3 refused every name with a
-/// dot, and with it the tuning parameters modules define -- `pg_trgm.similarity_threshold`,
-/// `hnsw.ef_search`, `plpgsql.print_strict_params` -- so a policy function that pinned one refused
-/// every agent read of its table. What carries an application's context is a PLACEHOLDER: a
+/// A dotted name is not always context. Modules define tuning parameters with a dot --
+/// `pg_trgm.similarity_threshold`, `hnsw.ef_search`, `plpgsql.print_strict_params` -- and refusing
+/// every dotted name would refuse every agent read of a table whose policy function pins one.
+/// What carries an application's context is a PLACEHOLDER: a
 /// custom parameter no loaded module defines, which is what `app.tenant_id` is. So a dotted name
 /// passes when a loaded module defines it (it is not a placeholder), or when its prefix is the name
 /// of an installed extension, whose module defines it on load (pg_trgm is loaded only when the body
@@ -829,13 +826,12 @@ pub(crate) enum StateChange {
     InARead,
 }
 
-/// What a pg_catalog function does to state outside rows (0.2.14; split by statement in 0.4.3, when
-/// the same rule became the floor's: hooks::floor).
+/// What a pg_catalog function does to state outside rows, by kind of statement. The floor
+/// (hooks::floor) applies the same rule.
 ///
-/// A CLASSIFICATION, NOT A LIST OF WHAT IS FORBIDDEN (second review of 0.4.3). Up to 0.4.3 this
-/// named the built-ins that change state, and a list of what is forbidden misses what nobody named:
-/// pg_terminate_backend() ended another session from a "read" in which nothing changed. Now the
-/// rule is PostgreSQL's own marking: a built-in that is not VOLATILE changes nothing (the planner
+/// A classification, not a list of what is forbidden. A list of the built-ins that change state
+/// misses what nobody named: pg_terminate_backend() can end another session from a "read" in which
+/// nothing changed. So the rule is PostgreSQL's own marking: a built-in that is not VOLATILE changes nothing (the planner
 /// relies on that much), and a VOLATILE one changes state unless it is on READS_ONLY, the reviewed
 /// list of those that only read, wait or draw a random number. So a new signal or administration
 /// function -- PostgreSQL 19 brings pg_enable_data_checksums() -- is refused by default.
@@ -992,12 +988,12 @@ pub(crate) fn called_by_the_system_only(rettype: u32) -> bool {
     matches!(rettype, 2279 | 3838 | 2281 | 2280 | 3115 | 325 | 269 | 3310)
 }
 
-/// The functions a statement calls ($1), with what an AGGREGATE among them runs (0.4.3). Read by
+/// The functions a statement calls ($1), with what an AGGREGATE among them runs. Read by
 /// index from the called OIDs (`= any (array(...))`, a LATERAL kept apart by OFFSET 0), because
 /// the generic plan of `in (select ...)` scanned all of pg_proc, twice once a join was added.
 /// AggregateCreate stores every aggregate as IMMUTABLE, so an aggregate over a DBA's volatile
-/// transition function passed no_opaque_function and advanced a sequence 25 times from a read
-/// (review of 0.4.2). Its code is its support functions; they are judged as if called.
+/// transition function would pass no_opaque_function and could advance a sequence from a read.
+/// Its code is its support functions; they are judged as if called.
 macro_rules! called_cte {
     () => {
         "with called(oid) as (
@@ -1025,11 +1021,11 @@ pub(crate) enum Opaque {
 ///     installed into pg_catalog is not taken for a built-in -- that is
 ///       - SECURITY DEFINER (it runs as its owner, outside the agent's tenant, like a cascade), or
 ///       - volatile (its body may write rows no one counted, like a trigger), or
-///       - in an agent's session, ALTERABLE BY THE AGENT: owned by a role whose privileges it has
-///         (0.4.2). Its STABLE or IMMUTABLE is then the adversary's own claim -- an allow_ddl agent
-///         marked a plpgsql function that calls set_config() IMMUTABLE, and the planner ran it --
-///         so it is opaque whatever it says, or
-///       - one whose SET clause sets a parameter an agent may not set (0.4.2): the clause applies
+///       - in an agent's session, ALTERABLE BY THE AGENT: owned by a role whose privileges it has.
+///         Its STABLE or IMMUTABLE is then the adversary's own claim -- an allow_ddl agent can mark
+///         a plpgsql function that calls set_config() IMMUTABLE, and the planner runs it -- so it
+///         is opaque whatever it says, or
+///       - one whose SET clause sets a parameter an agent may not set: the clause applies
 ///         while the body runs, so `SET app.tenant_id = '2'` reads the other tenant's rows.
 ///
 /// Err = the lookup failed (refuse, fail closed).
@@ -1106,8 +1102,8 @@ fn opaque_function(funcs: &[pg_sys::Oid]) -> Result<Option<Opaque>, String> {
 
 /// A built-in the statement calls -- or an aggregate it calls runs -- that changes state outside
 /// the rows the gate counts (state_change): in a read, any of them; in a write or a DDL, those that
-/// are not how a write numbers or serializes its rows (0.4.3: 50 large objects rode on a 1-row
-/// UPDATE). Ok(None) = none, Ok(Some(name)) = refuse naming it, Err = lookup failed (fail closed).
+/// are not how a write numbers or serializes its rows (a large object must not ride on an UPDATE).
+/// Ok(None) = none, Ok(Some(name)) = refuse naming it, Err = lookup failed (fail closed).
 fn stateful_builtin(funcs: &[pg_sys::Oid], kind: Kind) -> Result<Option<String>, String> {
     if funcs.is_empty() {
         return Ok(None);
@@ -1184,10 +1180,9 @@ fn rows_hidden_from_agent(
 
 /// Keep the agent's SQL out of parallel workers, for the rest of its transaction. The hook that stops
 /// a SECURITY DEFINER function keys on a counter that lives in this backend; a worker has its own, at
-/// zero. Measured on 0.2.7: a worker of an agent session was refused anyway -- it inherits
-/// agent_gate.agent, so the session hooks refused the function body it parsed and a plan fragment
-/// that read a table -- which held by accident and broke a plain parallel CREATE TABLE AS of an
-/// allow_ddl agent. With no workers the backend runs the whole plan, where the hook sees it, and that
+/// zero. A worker of an agent session does inherit agent_gate.agent, so the session hooks refuse
+/// the function body it parses and a plan fragment that reads a table; that holds only by accident,
+/// and it breaks a plain parallel CREATE TABLE AS of an allow_ddl agent. With no workers the backend runs the whole plan, where the hook sees it, and that
 /// statement goes through. max_parallel_workers is the guarantee (it caps what this backend may
 /// launch, maintenance workers included); the other two keep the plan EXPLAIN shows the plan that
 /// runs. LOCAL: undone when the transaction ends, and the agent cannot SET them back (allowlist).
@@ -1297,11 +1292,11 @@ unsafe fn analyze_tree(statement: &str, n_params: usize) -> Tree {
     tree
 }
 
-/// THE OWNER'S DEFAULTS ARE THE OWNER'S CODE (fourth review of 0.4.3). For an INSERT -- and an
-/// UPDATE's or a MERGE's `SET c = DEFAULT` -- the rewriter writes each column DEFAULT the catalog
-/// holds into the statement's target list, and the walker took it for a call the agent wrote: a
-/// DBA's `DEFAULT encode(gen_random_bytes(12), 'hex')` (pgcrypto) or `DEFAULT next_order_no()` (a
-/// plpgsql order-number generator) refused every agent INSERT that relied on it, as
+/// The owner's defaults are the owner's code. For an INSERT -- and an UPDATE's or a MERGE's
+/// `SET c = DEFAULT` -- the rewriter writes each column DEFAULT the catalog holds into the
+/// statement's target list, where the walker would take it for a call the agent wrote: a DBA's
+/// `DEFAULT encode(gen_random_bytes(12), 'hex')` (pgcrypto) or `DEFAULT next_order_no()` (a
+/// plpgsql order-number generator) would refuse every agent INSERT that relied on it, as
 /// no_opaque_function. What the catalog attaches is judged where the catalog's code is judged: by
 /// the floor, when it runs (hooks::floor and definer_guard -- a SECURITY DEFINER default, one that
 /// runs SQL from a text, one whose SET clause moves a context parameter or that the agent can alter
