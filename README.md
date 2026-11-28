@@ -809,6 +809,10 @@ read a definer function's body or re-decide what a view may show.
   role -- an agent that can leave the gate is not behind it;
 * **the DBA's grants**: `GRANT` is still the authorization. The gate adds
   verification, it does not invent privileges or take them away;
+* **grants that reach the server's files**: `register_agent` refuses the roles
+  that can leave the gate, not the ones that read more, such as
+  `pg_read_server_files`. An agent granted `EXECUTE` on `pg_read_file` reads a
+  server file through a proposed read. Grant those only on purpose;
 * **the functions and views the agent is granted**: they run with their own
   rules (see below);
 * the operating system and the server binaries.
