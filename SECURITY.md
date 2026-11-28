@@ -1,7 +1,8 @@
 # Security
 
-pg_agent_gate is a security boundary, so a way around it is the most valuable
-report this project can receive.
+pg_agent_gate is a security boundary for a non-superuser agent role whose
+sessions load the library before their first statement, so a way around it is
+the most valuable report this project can receive.
 
 ## Reporting a vulnerability
 
