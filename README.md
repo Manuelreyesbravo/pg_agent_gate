@@ -15,7 +15,9 @@ application: when the model hallucinates a `DELETE` without a `WHERE`, a
 In a session that belongs to an agent, **SQL does not execute**. The agent may
 only *propose* one statement; PostgreSQL verifies it against itself, shows its
 exact effect, and keeps it only if every guard agrees. It is enforced by hooks
-inside the server, so there is no client, driver or protocol path around it.
+inside the server, so no client, driver or protocol gets around it, as long as
+the library is loaded before the agent's first statement and the agent is not a
+superuser (see [Threat model](#threat-model)).
 
 **No MCP server required.** The gate lives in the database, so an agent reaches it over
 `psql`, a driver or direct SQL — there is nothing to put in front of it (see
