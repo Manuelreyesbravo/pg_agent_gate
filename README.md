@@ -189,10 +189,13 @@ The model decides; the server obeys. Every guarantee lives in that server's
 code, outside the database, and the database never learns what was checked.
 
 `pg_agent_gate` moves the decision into PostgreSQL. An agent does not run SQL.
-It has seven verbs, and in a session that belongs to an agent **it cannot do
-anything else** -- not `DELETE`, not `DO`, not `COPY`, not `PREPARE`. The
-database verifies every proposal against itself, runs it with the agent's own
-privileges, and keeps the record.
+It has seven verbs, and in a session that belongs to an agent **nothing else
+reaches the data** -- not `DELETE`, not `DO`, not `COPY`, not `PREPARE`.
+(`SHOW`, transaction control, `DISCARD`, `DEALLOCATE`, `RESET` and the settings
+an agent may `SET` still run: see
+[What it does not cover](#what-it-does-not-cover).) The database verifies every
+proposal against itself, runs it with the agent's own privileges, and keeps the
+record.
 
 ```
 discover  ->  propose  ->  dry_run  ->  commit
@@ -772,7 +775,9 @@ read a definer function's body or re-decide what a view may show.
 
 **What the gate guarantees against it**, each with a suite above:
 
-* nothing the session types executes except the seven verbs;
+* nothing the session types executes except the seven verbs, transaction
+  control, `SHOW`, `DISCARD`, `DEALLOCATE`, `RESET` and the settings an agent may
+  `SET`;
 * a proposal runs only after PostgreSQL's parser, planner, analyzer and
   rewriter accept it as one statement of a kind the agent may run;
 * a write that touches more than `max_rows` rows, or breaks a bound assertion,

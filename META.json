@@ -9,7 +9,7 @@
    "license": "apache_2_0",
    "provides": {
       "pg_agent_gate": {
-         "abstract": "Agents propose, PostgreSQL verifies, runs and records -- and an agent session cannot do anything else",
+         "abstract": "Agents propose, PostgreSQL verifies, runs and records -- and an agent session reaches the data no other way",
          "file": "src/lib.rs",
          "docfile": "README.md",
          "version": "0.4.4"
