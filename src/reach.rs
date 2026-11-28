@@ -5,13 +5,12 @@
 //!
 //! An allow_ddl agent's DDL runs with the agent's rights, and PostgreSQL lets those rights reach
 //! objects of other roles: the owner of a type or a schema may DROP it with CASCADE, which takes
-//! every table built on it; the owner of a schema may drop any object in it; DROP DOMAIN ... CASCADE
-//! drops a column of another role's table; ALTER TYPE ... RENAME VALUE changes what every row of
-//! another role's table says, and each would be recorded as a DDL of 0 rows. And an agent's
-//! TEMPORARY table answers
-//! first, in the agent's own session, for a name a DBA's policy helper does not qualify: PostgreSQL
-//! searches pg_temp before the path for relations and types, whatever search_path says, and an
-//! agent could read another tenant's rows with no SET at all.
+//! every table built on it; the owner of a schema may drop any object in it; DROP DOMAIN ...
+//! CASCADE drops a column of another role's table; ALTER TYPE ... RENAME VALUE changes what every
+//! row of another role's table says, and each would be recorded as a DDL of 0 rows. And an agent's
+//! TEMPORARY table answers first, in the agent's own session, for a name a DBA's policy helper does
+//! not qualify: PostgreSQL searches pg_temp before the path for relations and types, whatever
+//! search_path says, and an agent could read another tenant's rows with no SET at all.
 //!
 //! One rule: an agent's DDL affects only what the agent owns. It is judged where PostgreSQL does the
 //! work, not by reading the statement (which a CASCADE does not spell out):
@@ -30,8 +29,8 @@
 //!     or a SET SCHEMA changes a name, not what is computed, and is not judged;
 //!   * every relation, trigger, constraint, policy or rule the DDL creates must be the agent's: an
 //!     index on an agent's partitioned table is created on every partition, and one built on a
-//!     DBA's partition can make the DBA's own inserts fail. A trigger PostgreSQL makes
-//!     for a foreign key (internal) is how a REFERENCES privilege the DBA granted works, and passes;
+//!     DBA's partition can make the DBA's own inserts fail. A trigger PostgreSQL makes for a
+//!     foreign key (internal) is how a REFERENCES privilege the DBA granted works, and passes;
 //!   * a table the DDL takes out of an inheritance tree (DETACH PARTITION, NO INHERIT) must be the
 //!     agent's: detaching a DBA's partition from the agent's table rewrites the DBA's catalog row;
 //!   * an object in the session's temporary schema stops it: an agent does not create temporary

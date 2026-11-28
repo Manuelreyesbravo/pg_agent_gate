@@ -388,8 +388,8 @@ pub(crate) fn verify(
         // ts_stat(), ts_rewrite(), the *_to_xml() family, tablefunc's crosstab(). That query is parsed
         // and run while the gate steps aside, so nothing above sees it: set_config() inside it can
         // move the tenant while the same statement reads, and nextval() inside it advances a
-        // sequence from a read. The class is refused by what the function IS (its C entry point), not by its name:
-        // see hidden_sql_function and the list in SQL_FROM_TEXT.
+        // sequence from a read. The class is refused by what the function IS (its C entry
+        // point), not by its name: see hidden_sql_function and the list in SQL_FROM_TEXT.
         match opaque_function(&tree.funcs) {
             Err(why) => {
                 v.kind = Some(kind);
@@ -774,13 +774,13 @@ pub(crate) const CONTEXT_PARAMETERS: &[&str] = &[
 ///
 /// A dotted name is not always context. Modules define tuning parameters with a dot --
 /// `pg_trgm.similarity_threshold`, `hnsw.ef_search`, `plpgsql.print_strict_params` -- and refusing
-/// every dotted name would refuse every agent read of a table whose policy function pins one.
-/// What carries an application's context is a PLACEHOLDER: a
-/// custom parameter no loaded module defines, which is what `app.tenant_id` is. So a dotted name
-/// passes when a loaded module defines it (it is not a placeholder), or when its prefix is the name
-/// of an installed extension, whose module defines it on load (pg_trgm is loaded only when the body
-/// that pins it runs). `agent_gate.*` never passes. A module's parameter that is not loaded and
-/// does not carry its extension's name (`hnsw.*` before vector is loaded) is still refused: closed.
+/// every dotted name would refuse every agent read of a table whose policy function pins one. What
+/// carries an application's context is a PLACEHOLDER: a custom parameter no loaded module defines,
+/// which is what `app.tenant_id` is. So a dotted name passes when a loaded module defines it (it is
+/// not a placeholder), or when its prefix is the name of an installed extension, whose module
+/// defines it on load (pg_trgm is loaded only when the body that pins it runs). `agent_gate.*`
+/// never passes. A module's parameter that is not loaded and does not carry its extension's name
+/// (`hnsw.*` before vector is loaded) is still refused: closed.
 pub(crate) fn set_clause_allowed(name: &str) -> bool {
     let name = name.trim().to_lowercase();
     if crate::settable(&name) {
@@ -831,10 +831,11 @@ pub(crate) enum StateChange {
 ///
 /// A classification, not a list of what is forbidden. A list of the built-ins that change state
 /// misses what nobody named: pg_terminate_backend() can end another session from a "read" in which
-/// nothing changed. So the rule is PostgreSQL's own marking: a built-in that is not VOLATILE changes nothing (the planner
-/// relies on that much), and a VOLATILE one changes state unless it is on READS_ONLY, the reviewed
-/// list of those that only read, wait or draw a random number. So a new signal or administration
-/// function -- PostgreSQL 19 brings pg_enable_data_checksums() -- is refused by default.
+/// nothing changed. So the rule is PostgreSQL's own marking: a built-in that is not VOLATILE
+/// changes nothing (the planner relies on that much), and a VOLATILE one changes state unless it is
+/// on READS_ONLY, the reviewed list of those that only read, wait or draw a random number. So a new
+/// signal or administration function -- PostgreSQL 19 brings pg_enable_data_checksums() -- is
+/// refused by default.
 ///
 /// The derivation, on PostgreSQL 18.6 and 19beta2:
 ///   select proname from pg_proc where oid < 16384 and provolatile = 'v'
@@ -1178,14 +1179,15 @@ fn rows_hidden_from_agent(
     .map_err(|e| e.to_string())
 }
 
-/// Keep the agent's SQL out of parallel workers, for the rest of its transaction. The hook that stops
-/// a SECURITY DEFINER function keys on a counter that lives in this backend; a worker has its own, at
-/// zero. A worker of an agent session does inherit agent_gate.agent, so the session hooks refuse
-/// the function body it parses and a plan fragment that reads a table; that holds only by accident,
-/// and it breaks a plain parallel CREATE TABLE AS of an allow_ddl agent. With no workers the backend runs the whole plan, where the hook sees it, and that
-/// statement goes through. max_parallel_workers is the guarantee (it caps what this backend may
-/// launch, maintenance workers included); the other two keep the plan EXPLAIN shows the plan that
-/// runs. LOCAL: undone when the transaction ends, and the agent cannot SET them back (allowlist).
+/// Keep the agent's SQL out of parallel workers, for the rest of its transaction. The hook that
+/// stops a SECURITY DEFINER function keys on a counter that lives in this backend; a worker has its
+/// own, at zero. A worker of an agent session does inherit agent_gate.agent, so the session hooks
+/// refuse the function body it parses and a plan fragment that reads a table; that holds only by
+/// accident, and it breaks a plain parallel CREATE TABLE AS of an allow_ddl agent. With no workers
+/// the backend runs the whole plan, where the hook sees it, and that statement goes through.
+/// max_parallel_workers is the guarantee (it caps what this backend may launch, maintenance workers
+/// included); the other two keep the plan EXPLAIN shows the plan that runs. LOCAL: undone when the
+/// transaction ends, and the agent cannot SET them back (allowlist).
 fn keep_out_of_workers() {
     for name in [
         c"max_parallel_workers",

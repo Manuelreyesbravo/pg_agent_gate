@@ -19,13 +19,12 @@
 //! from C). `fmgr_hook` is the floor under verification: while the agent's SQL
 //! runs, no SECURITY DEFINER function starts, however it was reached.
 //!
-//! The floor: code is judged where it starts. The checks of verify.rs read the
-//! statement's own tree, and the tree is not where all the code is: a domain's CHECK, a table's
-//! CHECK or DEFAULT, an index expression, an aggregate's transition function, a range type's
-//! subtype_diff, a trigger, another function's body. No list of such places is ever complete,
-//! so the rule does not depend on finding them: while
-//! the agent's SQL runs, every function is judged at the moment it starts, by one function,
-//! `floor()`, on the two paths by which PostgreSQL starts a function --
+//! The floor: code is judged where it starts. The checks of verify.rs read the statement's own
+//! tree, and the tree is not where all the code is: a domain's CHECK, a table's CHECK or DEFAULT,
+//! an index expression, an aggregate's transition function, a range type's subtype_diff, a trigger,
+//! another function's body. No list of such places is ever complete, so the rule does not depend on
+//! finding them: while the agent's SQL runs, every function is judged at the moment it starts, by
+//! one function, `floor()`, on the two paths by which PostgreSQL starts a function --
 //!   * the executor (`object_access`, OAT_FUNCTION_EXECUTE): every expression it evaluates,
 //!     built-ins included, wherever the expression came from;
 //!   * the function manager (`needs_floor` + `definer_guard`): a function C code calls through
@@ -39,13 +38,13 @@
 //! role -- the session's login role -- and never the current user, which PostgreSQL switches to a
 //! table's owner for an RI check.
 //!
-//! The whole session, not only the proposal. A session runs code outside the agent's SQL: a
-//! verb's parameter of an agent-made domain runs the domain's CHECK when it is bound, before
-//! any verb, and could move the tenant for the rest of the session. So the floor stands in
-//! every agent session except while the gate's own SQL or the DBA's assertions run
-//! (state::floor_applies); a verb's argument must be of
-//! a built-in type; and the session's context is checked around every verb (context.rs). What an
-//! allow_ddl agent's DDL drops or alters is judged here too, object by object (reach.rs).
+//! The whole session, not only the proposal. A session runs code outside the agent's SQL: a verb's
+//! parameter of an agent-made domain runs the domain's CHECK when it is bound, before any verb, and
+//! could move the tenant for the rest of the session. So the floor stands in every agent session
+//! except while the gate's own SQL or the DBA's assertions run (state::floor_applies); a verb's
+//! argument must be of a built-in type; and the session's context is checked around every verb
+//! (context.rs). What an allow_ddl agent's DDL drops or alters is judged here too, object by object
+//! (reach.rs).
 //!
 //! The common case is free. Once preloaded, these run on every statement of
 //! every session, and almost none belong to an agent. Each hook first asks two
@@ -234,15 +233,14 @@ unsafe extern "C-unwind" fn process_utility(
             );
         }
     }
-    // An agent role has no members. The gate knows an agent session by agent_gate.agent,
-    // which PostgreSQL applies when the agent role connects; a member of that role could SET ROLE
-    // into it (or set_config('role', ...)) from a session of its own and have the agent's
-    // privileges with no gate at all, past max_rows and unrecorded. Only members (and superusers,
-    // outside the gate by design) can do
-    // that, so a statement that ADDS a membership in a registered agent role is refused, whatever
-    // its form: GRANT, CREATE ROLE ... IN ROLE, ALTER GROUP ... ADD USER. Read before and after,
-    // so an installation upgraded with memberships already in place can still administer its roles
-    // while it revokes them (the upgrade warns); it only cannot add one.
+    // An agent role has no members. The gate knows an agent session by agent_gate.agent, which
+    // PostgreSQL applies when the agent role connects; a member of that role could SET ROLE into it
+    // (or set_config('role', ...)) from a session of its own and have the agent's privileges with
+    // no gate at all, past max_rows and unrecorded. Only members (and superusers, outside the gate
+    // by design) can do that, so a statement that ADDS a membership in a registered agent role is
+    // refused, whatever its form: GRANT, CREATE ROLE ... IN ROLE, ALTER GROUP ... ADD USER. Read
+    // before and after, so an installation upgraded with memberships already in place can still
+    // administer its roles while it revokes them (the upgrade warns); it only cannot add one.
     let watch = !pstmt.is_null() && changes_membership((*pstmt).utilityStmt);
     let before = if watch { agent_memberships() } else { None };
     match PREV_PROCESS_UTILITY {
@@ -836,11 +834,11 @@ unsafe extern "C-unwind" fn object_access(
 /// (state::floor_applies: the whole session but the gate's own SQL and the DBA's assertions):
 ///   * set_config(), which moves a parameter the agent's row-level policies may read;
 ///   * one that runs SQL from a text (verify::SQL_FROM_TEXT), built-in or not;
-///   * a built-in that changes state outside the rows the gate counts (verify::state_change):
-///     every VOLATILE built-in that is not on a reviewed list of those that change nothing, so a
-///     signal or an administration function nobody named, such as pg_terminate_backend(), is
-///     stopped by default. nextval(), a transaction
-///     advisory lock and a notification are a write's business and stopped only in a read;
+///   * a built-in that changes state outside the rows the gate counts (verify::state_change): every
+///     VOLATILE built-in that is not on a reviewed list of those that change nothing, so a signal
+///     or an administration function nobody named, such as pg_terminate_backend(), is stopped by
+///     default. nextval(), a transaction advisory lock and a notification are a write's business
+///     and stopped only in a read;
 ///   * a user function the agent can alter (owned by a role the AGENT'S role is a member of, with
 ///     or without INHERIT) -- what it is marked is the adversary's own claim -- or whose SET clause
 ///     sets a parameter that carries the context a policy reads (verify::set_clause_allowed);

@@ -100,13 +100,13 @@ pub(crate) fn proposal_running() -> bool {
     PROPOSAL.load(SeqCst) > 0
 }
 
-/// Where the floor stands in an agent session. The session runs code outside the PROPOSAL
-/// window: a verb's argument bound over the extended protocol as a parameter of an agent-made
-/// domain runs the domain's CHECK when it is BOUND -- before any verb starts -- and that CHECK
-/// could move app.tenant_id for the rest of the session. So the floor stands for the whole agent session,
-/// and steps aside only for code the gate itself runs on purpose: its own SQL (TRUSTED) and the
-/// DBA's bound assertions (CHECKING). Inside a proposal it always stands, even when the gate's
-/// SQL is nested in it. The caller asks agent_is_set() first: every other session pays nothing.
+/// Where the floor stands in an agent session. The session runs code outside the PROPOSAL window: a
+/// verb's argument bound over the extended protocol as a parameter of an agent-made domain runs the
+/// domain's CHECK when it is BOUND -- before any verb starts -- and that CHECK could move
+/// app.tenant_id for the rest of the session. So the floor stands for the whole agent session, and
+/// steps aside only for code the gate itself runs on purpose: its own SQL (TRUSTED) and the DBA's
+/// bound assertions (CHECKING). Inside a proposal it always stands, even when the gate's SQL is
+/// nested in it. The caller asks agent_is_set() first: every other session pays nothing.
 pub(crate) fn floor_applies() -> bool {
     PROPOSAL.load(SeqCst) > 0 || (TRUSTED.load(SeqCst) == 0 && CHECKING.load(SeqCst) == 0)
 }

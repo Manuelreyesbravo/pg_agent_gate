@@ -880,13 +880,13 @@ fn execute(proposal: i64, mode: Mode) -> Value {
         None
     };
 
-    // The write budget. max_rows bounds one proposal, but an agent that loops can split a write
-    // it was refused into slices that each fit (a 6-row table emptied in two legal commits,
-    // 5 + 1). So an agent's writes are also counted against a budget per
-    // window, from the record of what it already kept. Read HERE, before the subtransaction: on
-    // commit the agent's row is locked, and a lock taken inside the subtransaction would be
-    // released when a guard aborts it. dry_run reads without the lock and reports the same
-    // verdict. Only agents have a budget; a human using the gate on purpose has none.
+    // The write budget. max_rows bounds one proposal, but an agent that loops can split a write it
+    // was refused into slices that each fit (a 6-row table emptied in two legal commits, 5 + 1). So
+    // an agent's writes are also counted against a budget per window, from the record of what it
+    // already kept. Read HERE, before the subtransaction: on commit the agent's row is locked, and
+    // a lock taken inside the subtransaction would be released when a guard aborts it. dry_run
+    // reads without the lock and reports the same verdict. Only agents have a budget; a human using
+    // the gate on purpose has none.
     // Ok(Some((budget, used))), Ok(None) = no budget applies, Err(()) = it could not be read.
     // A DDL counts against it too: what it changes in tables that existed before it.
     let budget: Result<Option<(i64, i64)>, ()> = if kind != Kind::Read && who.is_agent {
