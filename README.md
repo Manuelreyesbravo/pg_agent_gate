@@ -107,8 +107,8 @@ The image is `linux/amd64`; on an Apple-silicon Mac it runs under emulation.
 
 ## Verify it yourself
 
-Every claim in this README has a test that attacks it on purpose and checks the
-database from a superuser's side -- not the gate's own answer:
+Each guarantee in this README has a test that attacks it on purpose and checks
+the database from a superuser's side -- not the gate's own answer:
 
 ```
 make verify PG_CONFIG=/path/to/pg_config     # your PostgreSQL 18+, a throwaway cluster
