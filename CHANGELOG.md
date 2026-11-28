@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.4.5 -- RELEASE-DATE
+
+No change to the extension's code or SQL: the library is 0.4.4's (comments aside), and
+`ALTER EXTENSION pg_agent_gate UPDATE` moves the version and nothing else. What changes is
+how the project reads:
+
+* The README is a front page: the problem, a try from psql with no model, and the limits.
+  Its reference sections moved word for word to `docs/`.
+* Each guarantee states its conditions where it is made: the library loaded before the
+  agent's first statement, and an agent that is not a superuser (README, SECURITY.md,
+  META.json). The README lists what an agent session can still run besides the verbs
+  (transaction control, `SHOW`, `DISCARD`, `DEALLOCATE`, `RESET` and the settings an agent
+  may `SET`), and that a grant reaching the server's files still works in a proposed read.
+* Code comments say what the code does and why; the history they told is here and in git.
+* The packaging notes for one vendor left this repository, and an unsourced claim about
+  another project's log was dropped.
+
 ## 0.4.4 -- 2026-11-25
 
 No change to the extension's code or SQL: the library is 0.4.3's (`cargo fmt` aside), and

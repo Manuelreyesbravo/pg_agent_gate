@@ -1,0 +1,6 @@
+-- 0.4.4 -> 0.4.5
+--
+-- No change to the extension's code or SQL: no object changes and the library is 0.4.4's
+-- (comments aside). 0.4.5 carries a README rewritten as a front page, with the reference
+-- moved to docs/; see CHANGELOG.md. This script exists so that the version the catalog
+-- reports is the version installed.
