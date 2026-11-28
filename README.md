@@ -265,7 +265,10 @@ piece in its place returns a decision you can see.
 
 ## Verification
 
-Nothing is reimplemented. Each check is PostgreSQL itself:
+The checks lean on PostgreSQL itself: its parser, analyzer, rewriter and planner.
+What the gate adds is the order, the verdict, its own DDL classification, and two
+hand-reviewed lists: the parameters an agent may set, and the volatile built-ins
+that only read.
 
 1. **parses** -- PostgreSQL's own raw parser accepts it.
 2. **single_statement** -- exactly one, so what was verified is what runs.
