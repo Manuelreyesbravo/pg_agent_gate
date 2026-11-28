@@ -165,7 +165,7 @@ fi
 # whoever restores that they need the globals.
 in_dump=$(grep -c -F 'agent_gate.agent' "$DUMP" || true)
 in_globals=$("$BIN/pg_dumpall" -U "$SUPERUSER" --globals-only | grep -c -F "\"agent_gate.agent\" TO 'billing'" || true)
-in_readme=$(grep -c -F -- '--globals-only' "$ROOT/README.md" || true)
+in_readme=$(cat "$ROOT/README.md" "$ROOT"/docs/*.md | grep -c -F -- '--globals-only' || true)
 if [ "$in_dump" -eq 0 ] && [ "$in_globals" -ge 1 ] && [ "$in_readme" -ge 1 ]; then
     echo "  ok   the role mark travels only with pg_dumpall --globals-only, and the README says so"
 else

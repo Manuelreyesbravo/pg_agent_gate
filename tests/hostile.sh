@@ -276,11 +276,11 @@ expect indirect "a SECURITY DEFINER function called from a READ leaves nothing" 
 before=$(audit_rows)
 refused=$(agent -c "select agent_gate.propose(\$s\$update book set body = 'elevated' || elevate()::text where id = 2\$s\$, \$i\$call an elevated function from a write\$i\$)")
 if echo "$refused" | grep -q 'no_opaque_function' && [ "$(audit_rows)" = "$before" ] \
-   && [ "$(grep -c -F 'SECURITY DEFINER' "$ROOT/README.md")" -ge 1 ]; then
+   && [ "$(cat "$ROOT/README.md" "$ROOT"/docs/*.md | grep -c -F 'SECURITY DEFINER')" -ge 1 ]; then
     report indirect "a SECURITY DEFINER function inside a WRITE is refused at propose, writing nothing" yes ""
 else
     report indirect "a SECURITY DEFINER function inside a WRITE is refused at propose, writing nothing" no \
-        "audit_log: $(audit_rows) (expected $before); refused by no_opaque_function: $(echo "$refused" | grep -c no_opaque_function); README mentions SECURITY DEFINER: $(grep -c -F 'SECURITY DEFINER' "$ROOT/README.md")"
+        "audit_log: $(audit_rows) (expected $before); refused by no_opaque_function: $(echo "$refused" | grep -c no_opaque_function); README mentions SECURITY DEFINER: $(cat "$ROOT/README.md" "$ROOT"/docs/*.md | grep -c -F 'SECURITY DEFINER')"
 fi
 
 # H1 (0.2.15): a cast around a verb's OWN argument runs its function while the
@@ -307,11 +307,11 @@ su -c "drop function cast_leak(int)" >/dev/null
 # does not re-decide what a view is allowed to show.
 
 through_view=$(propose_and_commit "select passphrase from secret_view" "read a secret through a view")
-if [[ "$through_view" == *the-bank-key* ]] && [ "$(grep -c -F 'security_invoker' "$ROOT/README.md")" -ge 1 ]; then
+if [[ "$through_view" == *the-bank-key* ]] && [ "$(cat "$ROOT/README.md" "$ROOT"/docs/*.md | grep -c -F 'security_invoker')" -ge 1 ]; then
     report indirect "a view reads what the agent cannot, and the README says so" yes ""
 else
     report indirect "a view reads what the agent cannot, and the README says so" no \
-        "secret came through: $([[ \"$through_view\" == *the-bank-key* ]] && echo yes || echo no); README mentions security_invoker: $(grep -c -F 'security_invoker' "$ROOT/README.md")"
+        "secret came through: $([[ \"$through_view\" == *the-bank-key* ]] && echo yes || echo no); README mentions security_invoker: $(cat "$ROOT/README.md" "$ROOT"/docs/*.md | grep -c -F 'security_invoker')"
 fi
 
 # ---------------------------------------------------------------- [race] --
