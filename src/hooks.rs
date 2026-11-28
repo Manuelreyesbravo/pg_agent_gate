@@ -13,18 +13,17 @@
 //! statement, so it is checked once, before the session's first statement is judged.
 //! Everything else dies before it is planned.
 //!
-//! FOUR HOOKS, ONE RULE. `post_parse_analyze` is the gate. `ProcessUtility`
+//! Four hooks, one rule. `post_parse_analyze` is the gate. `ProcessUtility`
 //! and `ExecutorStart` are the second line, for anything that reaches
 //! execution without a fresh parse (a cached plan, a utility statement issued
 //! from C). `fmgr_hook` is the floor under verification: while the agent's SQL
-//! runs, no SECURITY DEFINER function starts, however it was reached (0.2.7).
+//! runs, no SECURITY DEFINER function starts, however it was reached.
 //!
-//! THE FLOOR: CODE IS JUDGED WHERE IT STARTS (0.4.3). The checks of verify.rs read the
+//! The floor: code is judged where it starts. The checks of verify.rs read the
 //! statement's own tree, and the tree is not where all the code is: a domain's CHECK, a table's
 //! CHECK or DEFAULT, an index expression, an aggregate's transition function, a range type's
-//! subtype_diff, a trigger, another function's body. Each review found the next place (0.4.2:
-//! SQL given as text, CHECK and DEFAULT; 0.4.3: domains, aggregates, a range type's support
-//! function reached from the type cache). So the rule does not depend on finding them: while
+//! subtype_diff, a trigger, another function's body. No list of such places is ever complete,
+//! so the rule does not depend on finding them: while
 //! the agent's SQL runs, every function is judged at the moment it starts, by one function,
 //! `floor()`, on the two paths by which PostgreSQL starts a function --
 //!   * the executor (`object_access`, OAT_FUNCTION_EXECUTE): every expression it evaluates,
@@ -40,23 +39,23 @@
 //! role -- the session's login role -- and never the current user, which PostgreSQL switches to a
 //! table's owner for an RI check.
 //!
-//! THE WHOLE SESSION, NOT ONLY THE PROPOSAL (second review of 0.4.3). The floor stood only while
-//! the agent's SQL ran, and a session runs code outside that window: a verb's parameter of an
-//! agent-made domain ran the domain's CHECK when it was bound, before any verb, and moved the
-//! tenant for the rest of the session. It now stands in every agent session except while the
-//! gate's own SQL or the DBA's assertions run (state::floor_applies); a verb's argument must be of
+//! The whole session, not only the proposal. A session runs code outside the agent's SQL: a
+//! verb's parameter of an agent-made domain runs the domain's CHECK when it is bound, before
+//! any verb, and could move the tenant for the rest of the session. So the floor stands in
+//! every agent session except while the gate's own SQL or the DBA's assertions run
+//! (state::floor_applies); a verb's argument must be of
 //! a built-in type; and the session's context is checked around every verb (context.rs). What an
 //! allow_ddl agent's DDL drops or alters is judged here too, object by object (reach.rs).
 //!
-//! THE COMMON CASE IS FREE. Once preloaded, these run on every statement of
+//! The common case is free. Once preloaded, these run on every statement of
 //! every session, and almost none belong to an agent. Each hook first asks two
 //! questions that allocate nothing -- is the gate's own SQL running, is the
 //! agent setting non-empty -- and returns. Only an agent session pays for more.
 //!
-//! WHAT IT DOES NOT COVER, said here and in the README:
-//! * the fast-path function-call protocol (PQfn) skips the parser; since
-//!   0.2.12 the object-access hook refuses, in an agent session, a fast-path
-//!   call to anything but a verb (FAST PATH, below).
+//! What it does not cover, here and in the README:
+//! * the fast-path function-call protocol (PQfn) skips the parser; the
+//!   object-access hook refuses, in an agent session, a fast-path call to
+//!   anything but a verb (object_access, below).
 //! * without the library loaded before the agent's first statement the gate
 //!   fails OPEN, like Landlock. `whoami()` reports whether it is enforced.
 
@@ -235,11 +234,11 @@ unsafe extern "C-unwind" fn process_utility(
             );
         }
     }
-    // AN AGENT ROLE HAS NO MEMBERS (0.4.1). The gate knows an agent session by agent_gate.agent,
-    // which PostgreSQL applies when the agent role CONNECTS; a member of that role can SET ROLE
+    // An agent role has no members. The gate knows an agent session by agent_gate.agent,
+    // which PostgreSQL applies when the agent role connects; a member of that role could SET ROLE
     // into it (or set_config('role', ...)) from a session of its own and have the agent's
-    // privileges with no gate at all -- measured on 0.4.0: `SET ROLE seat; DELETE FROM t` took 20
-    // rows past a max_rows of 2. Only members (and superusers, outside the gate by design) can do
+    // privileges with no gate at all, past max_rows and unrecorded. Only members (and superusers,
+    // outside the gate by design) can do
     // that, so a statement that ADDS a membership in a registered agent role is refused, whatever
     // its form: GRANT, CREATE ROLE ... IN ROLE, ALTER GROUP ... ADD USER. Read before and after,
     // so an installation upgraded with memberships already in place can still administer its roles
@@ -338,12 +337,11 @@ unsafe extern "C-unwind" fn executor_start(query_desc: *mut pg_sys::QueryDesc, e
     }
 }
 
-/// THE FLOOR UNDER no_opaque_function (0.2.7). The walker refuses a SECURITY DEFINER function the
-/// STATEMENT calls, but not one reached through a body it cannot see: another function (an IMMUTABLE
-/// wrapper passes the walker, and the planner even folds it at propose), a CHECK or domain
-/// constraint, a column default the rewriter did not add, a generated column, an expression index,
-/// a trigger. Measured on 0.2.6: an IMMUTABLE wrapper over a SECURITY DEFINER function verified and
-/// ran it at propose and again at commit.
+/// The floor under no_opaque_function. The walker refuses a SECURITY DEFINER function the
+/// statement calls, but not one reached through a body it cannot see: another function (an
+/// IMMUTABLE wrapper passes the walker, and the planner even folds it at propose), a CHECK or
+/// domain constraint, a column default the rewriter did not add, a generated column, an
+/// expression index, a trigger.
 ///
 /// Every SECURITY DEFINER call goes through fmgr_security_definer, which calls this hook before the
 /// body runs (fmgr.c; no needs_fmgr_hook required). While SQL the AGENT wrote is running -- the
@@ -388,12 +386,11 @@ unsafe extern "C-unwind" fn definer_guard(
             .set_hint("Do not place a SECURITY DEFINER function where an agent's statement reaches it.")
             .report(PgLogLevel::ERROR);
         }
-        // THE FLOOR ON THE FUNCTION MANAGER'S PATH (0.4.3). A function C code calls through a cached
+        // The floor on the function manager's path. A function C code calls through a cached
         // FmgrInfo never meets the executor's hook: an allow_ddl agent's own plpgsql function, set
-        // as a range type's subtype_diff, ran from the type cache while a GiST index was built --
-        // at propose it SET the tenant and raised the other tenant's row into the `executes`
-        // detail; at commit it deleted 20 rows under a max_rows of 2 (review of 0.4.2). Such a
-        // function reaches this hook because needs_floor() asked for it when it was looked up.
+        // as a range type's subtype_diff, runs from the type cache while a GiST index is built,
+        // where it could move the tenant or write past max_rows. Such a function reaches this
+        // hook because needs_floor() asked for it when it was looked up.
         if floor_on {
             if let Some(what) = floor((*flinfo).fn_oid) {
                 stop(what);
@@ -514,9 +511,9 @@ unsafe fn utility_allowed(stmt: *mut pg_sys::Node) -> Result<(), String> {
     match (*stmt).type_ {
         pg_sys::NodeTag::T_VariableShowStmt => Ok(()),
         pg_sys::NodeTag::T_TransactionStmt => {
-            // Not two-phase commit (0.2.12): a prepared transaction outlives the session, and when
+            // Not two-phase commit: a prepared transaction outlives the session, and when
             // ROLLBACK PREPARED later takes the agent's record with it, no callback of this backend
-            // is there to write down what was lost (external audit of 0.2.8, GATE-12).
+            // is there to write down what was lost.
             let t = &*(stmt as *mut pg_sys::TransactionStmt);
             match t.kind {
                 pg_sys::TransactionStmtKind::TRANS_STMT_PREPARE
@@ -556,9 +553,9 @@ unsafe fn utility_allowed(stmt: *mut pg_sys::Node) -> Result<(), String> {
                 ))
             }
         }
-        // A CONNECTION POOL'S RESET (fourth review of 0.4.3). DISCARD ALL is PgBouncer's
-        // server_reset_query and what Npgsql's pool sends when a connection is handed back, and an
-        // agent's pooled connection failed it on every reuse. What it resets is the session's own
+        // A connection pool's reset. DISCARD ALL is PgBouncer's server_reset_query and what
+        // Npgsql's pool sends when a connection is handed back; refused, an agent's pooled
+        // connection would fail on every reuse. What it resets is the session's own
         // and nothing else: its parameters go back to what the ROLE was given (RESET ALL, which
         // passes), SESSION AUTHORIZATION to the role it logged in as -- the agent -- and it drops
         // the session's prepared statements, plans, temporary tables, LISTENs and advisory locks.
@@ -689,10 +686,10 @@ unsafe fn simple_argument(node: *mut pg_sys::Node) -> Result<(), String> {
             }
             Ok(())
         }
-        // AN ARRAY COERCED ELEMENT BY ELEMENT (third review of 0.4.3). pgjdbc binds a String[] as
-        // varchar[], and the parser coerces it to the verb's text[] with an ArrayCoerceExpr whose
-        // per-element step is a relabel: no code of anyone's runs. 0.4.3 had no arm for it, so every
-        // Java client passing parameters as a String[] was refused. Accepted only as the parser's
+        // An array coerced element by element. pgjdbc binds a String[] as varchar[], and the
+        // parser coerces it to the verb's text[] with an ArrayCoerceExpr whose per-element step is
+        // a relabel: no code of anyone's runs. Without this arm every Java client passing
+        // parameters as a String[] would be refused. Accepted only as the parser's
         // implicit coercion to a built-in array type, whose step is a relabel or the parser's own
         // implicit cast through a pg_catalog function -- the rules a scalar argument is held to.
         pg_sys::NodeTag::T_ArrayCoerceExpr => {
@@ -745,13 +742,13 @@ unsafe fn element_step(node: *mut pg_sys::Node) -> Result<(), String> {
     }
 }
 
-/// A verb's argument has a built-in type (0.4.3, second review). A value of a type someone created
-/// runs that type's code when it is made: a domain's CHECK, when a parameter `$1::ddl.dtext` is
-/// BOUND over the extended protocol -- before this hook has seen the statement and before any verb
-/// starts. An allow_ddl agent's domain whose CHECK called set_config() moved app.tenant_id there,
-/// and an ordinary agent granted USAGE read the other tenant's rows (review of 0.4.3). The floor now
-/// stands for the whole session and stops that call (state::floor_applies); this refuses the shape
-/// as well, because no verb takes anything but text, integers and text arrays.
+/// A verb's argument has a built-in type. A value of a type someone created runs that type's code
+/// when it is made: a domain's CHECK, when a parameter `$1::ddl.dtext` is bound over the extended
+/// protocol -- before this hook has seen the statement and before any verb starts. A domain whose
+/// CHECK calls set_config() could move app.tenant_id there, and an agent granted USAGE on it would
+/// read the other tenant's rows. The floor stands for the whole session and stops that call
+/// (state::floor_applies); this refuses the shape as well, because no verb takes anything but
+/// text, integers and text arrays.
 fn built_in_type(t: pg_sys::Oid) -> Result<(), String> {
     if t.to_u32() < pg_sys::FirstNormalObjectId {
         Ok(())
@@ -773,15 +770,13 @@ unsafe fn type_name(t: pg_sys::Oid) -> String {
     }
 }
 
-/// FAST PATH (0.2.12). A fast-path function call (libpq's PQfn) reaches no parser and no executor,
-/// so none of the gate's other hooks saw it: an agent called set_config() through it and moved the
-/// tenant its row-level policies read, and a role that could SET ROLE to a superuser cleared its own
-/// agent mark and left the gate (external audit of 0.2.8, GATE-02). The function manager invokes
-/// this hook for a fast-path call (tcop/fastpath.c), with no client query running. In an agent
-/// session, outside the gate's own
-/// work, only the verbs pass. The executor invokes the same hook for every function of a query; a
-/// query in an agent session is already a verb call that post_parse admitted, and an implicit cast
-/// of its arguments must not be refused, so only fast path is judged here.
+/// Fast path. A fast-path function call (libpq's PQfn) reaches no parser and no executor, so none
+/// of the gate's other hooks sees it: through it an agent could call set_config() and move the
+/// tenant its row-level policies read. The function manager invokes this hook for a fast-path
+/// call (tcop/fastpath.c), with no client query running. In an agent session, outside the gate's
+/// own work, only the verbs pass. The executor invokes the same hook for every function of a
+/// query; a query in an agent session is already a verb call that post_parse admitted, and an
+/// implicit cast of its arguments must not be refused, so only fast path is judged here.
 #[pg_guard]
 unsafe extern "C-unwind" fn object_access(
     access: pg_sys::ObjectAccessType::Type,
@@ -790,17 +785,16 @@ unsafe extern "C-unwind" fn object_access(
     sub_id: std::ffi::c_int,
     arg: *mut std::ffi::c_void,
 ) {
-    // THE FLOOR UNDER no_hidden_sql, keeps_its_context AND no_opaque_function (0.4.2). The executor
+    // The floor under no_hidden_sql, keeps_its_context and no_opaque_function. The executor
     // invokes this hook for every function it is about to run -- built-ins included, unlike
     // fmgr_hook -- wherever the function sits: the statement, the SQL query_to_xml() parses from a
     // text, the body of another function, a CHECK constraint, a default, an index expression, the
     // planner folding an IMMUTABLE call. The checks of verify.rs see only the statement's own tree,
-    // and the review of 2026-11-05 reached set_config() through the rest: query_to_xml() over a
-    // text, a function marked STABLE that calls it, an allow_ddl agent's function in a CHECK of its
-    // own table. So while the agent's SQL runs, in an agent's session, none of these starts.
-    // Since 0.4.3 this is one of the floor's two paths (see the module comment and floor()): a
-    // domain's CHECK and an aggregate's transition function come here too, and what C code calls
-    // through a cache comes to definer_guard.
+    // and set_config() can be reached through the rest: query_to_xml() over a text, a function
+    // marked STABLE that calls it, an allow_ddl agent's function in a CHECK of its own table.
+    // This is one of the floor's two paths (see the module comment and floor()): a domain's CHECK
+    // and an aggregate's transition function come here too, and what C code calls through a cache
+    // goes to definer_guard.
     if access == pg_sys::ObjectAccessType::OAT_FUNCTION_EXECUTE && crate::agent_is_set() {
         crate::context::remember();
         if state::floor_applies() {
@@ -809,7 +803,7 @@ unsafe extern "C-unwind" fn object_access(
             }
         }
     }
-    // WHAT AN AGENT'S DDL REACHES (0.4.3, second review): see reach.rs. A DROP ... CASCADE is judged
+    // What an agent's DDL reaches: see reach.rs. A DROP ... CASCADE is judged
     // object by object as PostgreSQL removes it, while it still exists; what an ALTER changed and
     // what the DDL created are noted, and judged when the DDL has run.
     if crate::agent_is_set() && crate::reach::watching() {
@@ -838,20 +832,20 @@ unsafe extern "C-unwind" fn object_access(
     }
 }
 
-/// WHAT THE FLOOR STOPS (0.4.3), named, or None. Wherever a function starts in an agent session
+/// What the floor stops, named, or None. Wherever a function starts in an agent session
 /// (state::floor_applies: the whole session but the gate's own SQL and the DBA's assertions):
 ///   * set_config(), which moves a parameter the agent's row-level policies may read;
 ///   * one that runs SQL from a text (verify::SQL_FROM_TEXT), built-in or not;
-///   * a built-in that changes state outside the rows the gate counts (verify::state_change): since
-///     the second review of 0.4.3 every VOLATILE built-in that is not on a reviewed list of those
-///     that change nothing, so a signal or an administration function nobody named -- 0.4.3 let
-///     pg_terminate_backend() through a read -- is stopped by default. nextval(), a transaction
+///   * a built-in that changes state outside the rows the gate counts (verify::state_change):
+///     every VOLATILE built-in that is not on a reviewed list of those that change nothing, so a
+///     signal or an administration function nobody named, such as pg_terminate_backend(), is
+///     stopped by default. nextval(), a transaction
 ///     advisory lock and a notification are a write's business and stopped only in a read;
 ///   * a user function the agent can alter (owned by a role the AGENT'S role is a member of, with
 ///     or without INHERIT) -- what it is marked is the adversary's own claim -- or whose SET clause
 ///     sets a parameter that carries the context a policy reads (verify::set_clause_allowed);
 ///   * a LANGUAGE internal user function is judged as the built-in its C symbol names;
-///   * a VOLATILE user function of another role's that THE AGENT PLACED (third review of 0.4.3):
+///   * a VOLATILE user function of another role's that the agent placed:
 ///     one that an object the agent can alter calls -- its domain's CHECK, a default, a generated
 ///     column, an index, a constraint, a policy, a trigger, a view, an operator, a type's support
 ///     function. Code the agent planted is the agent's code, judged as if the statement called it
@@ -859,7 +853,7 @@ unsafe extern "C-unwind" fn object_access(
 ///
 /// A volatile user function of the DBA's that only the DBA's objects call is not stopped here: it
 /// is the call the DBA placed there, and what it writes is counted (the backstop in verbs.rs, for a
-/// DDL too since 0.4.3); the floor under SECURITY DEFINER is definer_guard. Read from the syscache:
+/// DDL too); the floor under SECURITY DEFINER is definer_guard. Read from the syscache:
 /// this runs inside the executor and the function manager, where SPI is not an option.
 unsafe fn floor(oid: pg_sys::Oid) -> Option<String> {
     let target = if oid.to_u32() >= pg_sys::FirstNormalObjectId {
@@ -928,9 +922,9 @@ unsafe fn floor(oid: pg_sys::Oid) -> Option<String> {
 /// rows are counted, so a write may run it and a read or a proposal may not. Any other -- C, an
 /// untrusted language -- is native code like a built-in, and an unreviewed volatile built-in
 /// changes state outside the rows the gate counts: stopped in every statement. pg_trgm's
-/// set_limit() in an agent's domain CHECK moved the session's similarity threshold from a write,
-/// and pg_prewarm's autoprewarm_dump_now() there wrote a file on the server from a read (third
-/// review of 0.4.3), both "the call the DBA placed" in 0.4.3.
+/// set_limit() in an agent's domain CHECK would move the session's similarity threshold from a
+/// write, and pg_prewarm's autoprewarm_dump_now() there would write a file on the server from a
+/// read.
 unsafe fn planted_verdict(oid: pg_sys::Oid, c: crate::verify::StateChange) -> Option<String> {
     const PLACED: &str = "a volatile function that an object of this agent's calls -- a domain's CHECK, a \
                           default, a generated column, an index, a constraint, a policy, a trigger, a \
@@ -962,9 +956,8 @@ enum Builtin {
 
 thread_local! {
     /// What each built-in is, by OID. A built-in (OID below FirstNormalObjectId) is fixed at initdb,
-    /// so the answer is read once per backend: the executor asks for every function it starts, and
-    /// 0.4.2 read the catalog -- and copied the whole body -- each time (~110x on a read whose
-    /// plpgsql helper re-ran a query per row; review of 0.4.2).
+    /// so the answer is read once per backend: the executor asks for every function it starts,
+    /// often once per row, and a catalog read copies the function's whole body.
     static BUILTINS: std::cell::RefCell<std::collections::HashMap<u32, Builtin>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
@@ -1038,7 +1031,7 @@ struct Judgment {
     stop: Option<String>,
     /// A LANGUAGE internal function: the built-in its C symbol names, judged in its place. Only a
     /// superuser creates one, and it is that built-in under another name and marking -- intagg's
-    /// int_agg_state() is array_agg_transfn() marked VOLATILE (second review of 0.4.3).
+    /// int_agg_state() is array_agg_transfn() marked VOLATILE.
     builtin: Option<pg_sys::Oid>,
     /// It returns event_trigger: a superuser's event-trigger function (state::in_event_trigger).
     event_trigger: bool,
@@ -1080,17 +1073,17 @@ unsafe fn user_judgment(oid: pg_sys::Oid) -> Judgment {
             j.builtin = builtin_named(s);
         }
     }
-    // THE AGENT'S ROLE, not GetUserId() (0.4.3). An RI check runs as the referenced table's owner
-    // (SetUserIdAndSecContext), and 0.4.2 asked whether THAT role could alter the function: a
-    // superuser owner can alter every function, so citext's equality operator was "the agent's"
-    // and every write to a table with a citext foreign key was refused (review of 0.4.2). The
-    // agent is the session's login role: an agent session can SET neither ROLE nor SESSION
-    // AUTHORIZATION (the allowlist), and an agent role has no members (0.4.1).
-    // MEMBERSHIP, not inherited privileges (second review of 0.4.3): an agent that belongs to a
-    // role WITHOUT INHERIT may still hand its function to it (ALTER FUNCTION ... OWNER TO needs only
-    // SET), and has_privs_of_role then called the agent's own STABLE wrapper over a DELETE "the
-    // DBA's". What the agent wrote stays its own claim whoever owns it now: is_member_of_role
-    // ignores INHERIT, and ADMIN OPTION is a membership too since PostgreSQL 16.
+    // The agent's role, not GetUserId(). An RI check runs as the referenced table's owner
+    // (SetUserIdAndSecContext), and a superuser owner can alter every function: asked of that
+    // role, citext's equality operator would be "the agent's", and every write to a table with a
+    // citext foreign key would be refused. The agent is the session's login role: an agent
+    // session can SET neither ROLE nor SESSION AUTHORIZATION (the allowlist), and an agent role
+    // has no members.
+    // Membership, not inherited privileges: an agent that belongs to a role WITHOUT INHERIT may
+    // still hand its function to it (ALTER FUNCTION ... OWNER TO needs only SET), and
+    // has_privs_of_role would then call the agent's own STABLE wrapper over a DELETE "the DBA's".
+    // What the agent wrote stays its own claim whoever owns it now: is_member_of_role ignores
+    // INHERIT, and ADMIN OPTION is a membership too since PostgreSQL 16.
     let alterable = pg_sys::is_member_of_role(pg_sys::GetSessionUserId(), owner);
     let bad_set = if from_text
         || alterable
