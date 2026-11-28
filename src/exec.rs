@@ -272,11 +272,11 @@ pub(crate) fn get_one_prepared<T: FromDatum + IntoDatum>(
 
 /// Runs `f` -- the gate's own fixed SQL, never the agent's -- with `search_path = pg_catalog, pg_temp`,
 /// restored when `f` returns, the way a function's SET clause works (a GUC nest level; an error that
-/// unwinds through here is undone by the (sub)transaction abort that follows it). Unqualified names
-/// in the gate's SQL used to resolve through the CALLER's path while the TRUSTED window was open: a
-/// function public.obj_description(oid, text) planted by another principal beat
-/// pg_catalog.obj_description(oid, name) and ran inside discover(), un-gated, able to forge the
-/// record (external audit of 0.2.8, GATE-03). pg_temp is named last, so it cannot answer first.
+/// unwinds through here is undone by the (sub)transaction abort that follows it). Otherwise an
+/// unqualified name in the gate's SQL would resolve through the caller's path while the trusted
+/// window is open: a function another role planted, such as public.obj_description(oid, text),
+/// would beat pg_catalog.obj_description(oid, name) and run inside discover(), ungated, able to
+/// forge the record. pg_temp is named last, so it cannot answer first.
 pub(crate) fn with_gate_search_path<R>(f: impl FnOnce() -> R) -> R {
     unsafe {
         let nest = pg_sys::NewGUCNestLevel();
