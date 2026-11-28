@@ -290,9 +290,8 @@ pub fn propose(
 
 /// Propose one statement and, if it verifies, commit it -- in ONE call, so in one
 /// transaction: the proposal and its execution are written by the same commit, and with
-/// `attempt_durability = durable` an act pays one flush instead of two (measured
-/// 2026-10-08: `propose` + `commit` pay exactly 2.00 WAL fsyncs per act, 5.1 ms each on
-/// a btrfs NVMe -- a floor of 10.2 ms before the gate does any work).
+/// `attempt_durability = durable` an act pays one flush instead of the two that
+/// `propose` and `commit` pay (tests/flushes.sh counts them).
 ///
 /// It is `propose` followed by `commit`, not a way around them: the statement is verified
 /// here and AGAIN, against the database of that instant, by the same `execute` that
@@ -573,10 +572,10 @@ fn xact_tuples() -> Option<i64> {
     // caller can tell "nothing changed" (Some(0)) from "could not measure" (None) and fail closed.
     //
     // The same sum pg_stat_xact_user_tables gives, without the view: it computes a dozen
-    // statistics per relation and joins pg_namespace, which on the mind (695 relations) cost ~2 ms
-    // to plan and ~2 ms to run, twice per commit (2026-10-08). Same relations -- tables and
-    // materialized views outside pg_catalog, information_schema and the TOAST schemas (TOAST
-    // tables are relkind 't', so they are left out by kind) -- and the gate's own schemas excluded.
+    // statistics per relation and joins pg_namespace, twice per commit, and its cost grows with
+    // the number of relations in the database. Same relations -- tables and materialized views
+    // outside pg_catalog, information_schema and the TOAST schemas (TOAST tables are relkind
+    // 't', so they are left out by kind) -- and the gate's own schemas excluded.
     crate::exec::get_one_prepared::<i64>(
         "select coalesce(sum(pg_catalog.pg_stat_get_xact_tuples_inserted(c.oid) \
                            + pg_catalog.pg_stat_get_xact_tuples_updated(c.oid) \

@@ -237,10 +237,9 @@ thread_local! {
 }
 
 /// One row, one column, from one of the gate's own FIXED queries -- never the agent's SQL --
-/// with its plan prepared once per backend instead of on every call. Measured on the mind
-/// (2026-10-08): planning the max_rows counter alone took ~2 ms, twice per commit. The plan is
-/// taken out of the cache while it runs, so an error unwinding through here only costs a
-/// re-prepare next time.
+/// with its plan prepared once per backend instead of on every call; without that, the
+/// max_rows counter would be planned twice per commit. The plan is taken out of the cache
+/// while it runs, so an error unwinding through here only costs a re-prepare next time.
 pub(crate) fn get_one_prepared<T: FromDatum + IntoDatum>(
     sql: &'static str,
     types: &[PgOid],

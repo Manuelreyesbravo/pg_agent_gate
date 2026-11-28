@@ -54,9 +54,9 @@
 //! agent setting non-empty -- and returns. Only an agent session pays for more.
 //!
 //! WHAT IT DOES NOT COVER, said here and in the README:
-//! * the fast-path function-call protocol (PQfn) skips the parser; a function
-//!   reached that way which runs no SQL (large objects) is not stopped. Revoke
-//!   EXECUTE on those from the agent's role.
+//! * the fast-path function-call protocol (PQfn) skips the parser; since
+//!   0.2.12 the object-access hook refuses, in an agent session, a fast-path
+//!   call to anything but a verb (FAST PATH, below).
 //! * without the library loaded before the agent's first statement the gate
 //!   fails OPEN, like Landlock. `whoami()` reports whether it is enforced.
 

@@ -245,8 +245,7 @@ pub(crate) fn verify(
     // is decided on that tree, so a function the gate refuses is never called.
     //
     // What the tree shows and the plan does not. Two ways a proposal that resolves still escaped
-    // the gate, both measured by the cycle harness of yggdrasil (its sql/139 and sql/141) with a
-    // superuser watching:
+    // the gate, both measured with a superuser watching:
     //   * a CTE that writes is not counted against max_rows -- the gate counts the rows of the
     //     OUTER statement, so `with d as (delete ...) select count(*) from d` deleted 12 rows
     //     under a limit of 5;
@@ -994,8 +993,8 @@ pub(crate) fn called_by_the_system_only(rettype: u32) -> bool {
 }
 
 /// The functions a statement calls ($1), with what an AGGREGATE among them runs (0.4.3). Read by
-/// index from the called OIDs (`= any (array(...))`, a LATERAL kept apart by OFFSET 0): the generic
-/// plan of `in (select ...)` scanned all of pg_proc, twice once a join was added -- 3 ms a verb.
+/// index from the called OIDs (`= any (array(...))`, a LATERAL kept apart by OFFSET 0), because
+/// the generic plan of `in (select ...)` scanned all of pg_proc, twice once a join was added.
 /// AggregateCreate stores every aggregate as IMMUTABLE, so an aggregate over a DBA's volatile
 /// transition function passed no_opaque_function and advanced a sequence 25 times from a read
 /// (review of 0.4.2). Its code is its support functions; they are judged as if called.

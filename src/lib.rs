@@ -3,9 +3,10 @@
 
 //! pg_agent_gate -- agents propose, PostgreSQL decides.
 //!
-//! An agent connected to this database does not run SQL. It has six verbs:
+//! An agent connected to this database does not run SQL. It has seven verbs:
 //! `discover` what it may touch, `propose` one statement, `dry_run` it to see
-//! the exact effect, `commit` it, read its own `acts`, and ask `whoami`.
+//! the exact effect, `commit` it (or `propose_and_commit` in one call), read
+//! its own `acts`, and ask `whoami`.
 //! PostgreSQL verifies every proposal against itself before anything runs,
 //! executes it with the agent's own privileges, and keeps the record.
 //!
@@ -407,7 +408,7 @@ mod tests {
     /// A CTE that writes is refused at propose. Until 0.2.1 it was classified as a write
     /// and KEPT -- and max_rows counted only the rows of the outer statement, so
     /// `with d as (delete ...) select count(*) from d` deleted every row under a limit
-    /// of 5 (found by the cycle harness of yggdrasil, 2026-10-06). Failing closed costs
+    /// of 5 (found 2026-10-06 with a superuser counting the rows). Failing closed costs
     /// the shape; each write can still be proposed as its own statement.
     #[pg_test]
     fn a_cte_that_writes_is_refused_and_keeps_nothing() {
