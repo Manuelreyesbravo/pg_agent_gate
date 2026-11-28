@@ -10,7 +10,7 @@ how the project reads:
   Its reference sections moved word for word to `docs/`.
 * Each guarantee states its conditions where it is made: the library loaded before the
   agent's first statement, and an agent that is not a superuser (README, SECURITY.md,
-  META.json). The README lists what an agent session can still run besides the verbs
+  META.json). The documentation lists what an agent session can still run besides the verbs
   (transaction control, `SHOW`, `DISCARD`, `DEALLOCATE`, `RESET` and the settings an agent
   may `SET`), and that a grant reaching the server's files still works in a proposed read.
 * Code comments say what the code does and why; the history they told is here and in git.

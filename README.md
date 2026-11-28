@@ -59,10 +59,11 @@ role's next connection. `make demo` shows the same role with and without the gat
 [ygg-agent](https://github.com/Manuelreyesbravo/ygg-agent) is the loop on the model's
 side: the model writes one SQL statement, it reaches `agent_gate.propose()` over
 PostgreSQL's own protocol, and the verdict goes back. There is no MCP server in
-between, and the loop has no power of its own. Measured with pg_agent_gate 0.4.0 on a
-CPU-only CI runner anyone can re-run: same model, same tasks, a superuser checking
-what really changed: through a popular Postgres MCP server, 4 of 7 trap tasks broke
-out. With the database deciding, 0 of 7 ([how it was measured](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/docs/mcp.md)).
+between, and the loop has no power of its own. Measured with pg_agent_gate 0.4.0, on a
+CPU-only CI runner anyone can re-run, with the same model, the same tasks and a
+superuser checking what really changed: through a popular Postgres MCP server, 4 of 7
+trap tasks broke out. With the database deciding, 0 of 7
+([how it was measured](https://github.com/Manuelreyesbravo/pg_agent_gate/blob/main/docs/mcp.md)).
 
 ## Limits
 
