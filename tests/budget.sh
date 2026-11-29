@@ -19,12 +19,12 @@ export PGHOST=${PGHOST:-$ROOT/.testcluster}
 export PGPORT=${PGPORT:-5499}
 SUPERUSER=${SUPERUSER:-$(id -un)}
 DB=agent_gate_budget
-ROLE=agent_gate_budget_r          # one role per case: ${ROLE}1 .. ${ROLE}7
+ROLE=agent_gate_budget_r          # one role per case: ${ROLE}1 .. ${ROLE}8
 
 source "$(dirname "${BASH_SOURCE[0]}")/guard.sh"
 trap 'release_claimed' EXIT
 require_throwaway_cluster
-for i in 1 2 3 4 5 6 7; do claim_role "$ROLE$i"; done
+for i in 1 2 3 4 5 6 7 8; do claim_role "$ROLE$i"; done
 claim_database "$DB"
 
 "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -v ON_ERROR_STOP=1 -q >/dev/null <<SQL
@@ -153,6 +153,43 @@ check "7c. after an administrator's reset it is kept" '"outcome": "kept"' "$(com
 check "7d. and the record still holds every earlier act" "3" \
     "$(su "select count(*) from agent_gate_internal.executions e join agent_gate_internal.proposals p
            on p.id = e.proposal where p.agent = 'b7' and e.mode = 'commit' and e.outcome in ('kept', 'aborted')")"
+
+# 8. the count reads the window, not the whole record. Up to 0.4.4 the window's start was
+#    computed inside the query with clock_timestamp(), which an index cannot be searched with:
+#    every commit read every execution the gate ever recorded (measured on a record of 865,000:
+#    190 ms per write, and growing). 200,000 kept acts older than the window are planted here;
+#    a commit after them must not read the executions table from end to end.
+reset_orders
+agent 8 5 ", p_max_rows_per_window => 100"
+p=$(propose 8 "delete from orders where id = 1" "the act the history is copied from")
+commit 8 "$p" >/dev/null
+"$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -v ON_ERROR_STOP=1 -q >/dev/null <<SQL
+INSERT INTO agent_gate_internal.proposals
+       (agent, role, backend_pid, intent, sql, params, kind, ok, checks, estimated_rows, settings,
+        proposed_at)
+SELECT agent, role, backend_pid, intent, sql, params, kind, ok, checks, estimated_rows, settings,
+       now() - interval '2 days'
+  FROM agent_gate_internal.proposals, generate_series(1, 200000) WHERE id = $p;
+INSERT INTO agent_gate_internal.executions
+       (proposal, mode, outcome, reason, rows_affected, rows_returned, truncated, assertions,
+        sample, duration_ms, approved_by, rows_moved, started_at)
+SELECT n.id, e.mode, e.outcome, e.reason, e.rows_affected, e.rows_returned, e.truncated,
+       e.assertions, e.sample, e.duration_ms, e.approved_by, e.rows_moved, n.proposed_at
+  FROM agent_gate_internal.executions e, agent_gate_internal.proposals n
+ WHERE e.proposal = $p AND e.mode = 'commit' AND n.agent = 'b8' AND n.id <> $p;
+ANALYZE agent_gate_internal.proposals;
+ANALYZE agent_gate_internal.executions;
+SQL
+# check() compares by containment, so each count is bracketed: [5] is not in [15].
+seq_scans() {
+    echo "[$(su "select seq_scan from pg_stat_user_tables
+                 where relid = 'agent_gate_internal.executions'::regclass")]"
+}
+before=$(seq_scans)
+p=$(propose 8 "delete from orders where id = 2" "after a long history")
+check "8a. after 200,000 old acts a commit is still kept" '"outcome": "kept"' "$(commit 8 "$p")"
+check "8b. and it did not read the whole record (sequential scans of executions: $before before)" \
+    "$before" "$(seq_scans)"
 
 echo
 if [ "$failures" -eq 0 ]; then echo "budget: all checks passed"; else echo "budget: $failures FAILED"; exit 1; fi

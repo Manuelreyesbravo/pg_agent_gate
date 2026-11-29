@@ -769,6 +769,7 @@ DECLARE
     v_budget integer;
     v_window integer;
     v_since  timestamptz;
+    v_from   timestamptz;
     v_used   bigint;
 BEGIN
     PERFORM agent_gate_internal._only_the_gate();
@@ -783,13 +784,19 @@ BEGIN
     IF NOT FOUND THEN
         RETURN NULL;
     END IF;
-    SELECT coalesce(sum(coalesce(e.rows_moved, e.rows_affected, 0)), 0) INTO v_used
-      FROM agent_gate_internal.executions e
-      JOIN agent_gate_internal.proposals p ON p.id = e.proposal
-     WHERE e.mode = 'commit' AND e.outcome = 'kept'
-       AND e.started_at > greatest(clock_timestamp() - make_interval(secs => v_window),
-                                   coalesce(v_since, '-infinity'))
-       AND p.agent = p_agent;
+    -- The window's start is computed once, here, and handed to the sum as a parameter. Written
+    -- inside the query, clock_timestamp() is volatile, so no index can be searched with it and
+    -- every commit read the whole record (up to 0.4.4: 190 ms per write on a record of 865,000,
+    -- and growing with it). EXECUTE plans with the value itself, so a window reads its own rows
+    -- through executions_kept_commit_at whatever its length (tests/budget.sh, case 8).
+    v_from := greatest(clock_timestamp() - make_interval(secs => v_window),
+                       coalesce(v_since, '-infinity'));
+    EXECUTE 'SELECT coalesce(sum(coalesce(e.rows_moved, e.rows_affected, 0)), 0)
+               FROM agent_gate_internal.executions e
+               JOIN agent_gate_internal.proposals p ON p.id = e.proposal
+              WHERE e.mode = ''commit'' AND e.outcome = ''kept''
+                AND e.started_at > $1 AND p.agent = $2'
+       INTO v_used USING v_from, p_agent;
     RETURN jsonb_build_object('budget', v_budget, 'used', v_used, 'window_seconds', v_window);
 END $$;
 

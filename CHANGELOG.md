@@ -2,9 +2,22 @@
 
 ## 0.4.5 -- RELEASE-DATE
 
-No change to the extension's code or SQL: the library is 0.4.4's (comments aside), and
-`ALTER EXTENSION pg_agent_gate UPDATE` moves the version and nothing else. What changes is
-how the project reads:
+**A write's cost no longer grows with the record.** Every commit counts what its agent
+already kept in the budget's window (`agent_gate_internal._budget()`). Up to 0.4.4 the
+window's start was computed inside that query with `clock_timestamp()`; a volatile value
+cannot be searched with an index, so every commit read every execution the gate had ever
+recorded. Measured on a record of 865,000 executions (an agent that writes all day for two
+months): 190 ms of each write was that count, with four parallel workers, to find 3,460 rows.
+The start is now computed first and handed to the query as a parameter (`EXECUTE ... USING`,
+planned with the value each time): on the same record the count reads the window's rows
+through `executions_kept_commit_at`, 15 ms. On a synthetic record of 870,000, per call: 230 ms
+before, 5.5 ms after for a window of an hour, 37 ms for a day. What is counted does not change.
+`tests/budget.sh` case 8 plants 200,000 kept acts older than the window and checks that a
+commit does not read the executions table from end to end; against 0.4.4 it fails.
+`make bench` could not see this: it starts from an empty record (`docs/cost.md` now says so).
+Upgrade with `ALTER EXTENSION pg_agent_gate UPDATE`; the library is 0.4.4's (comments aside).
+
+What else changes is how the project reads:
 
 * The README is a front page: the problem, a try from psql with no model, and the limits.
   Its reference sections moved word for word to `docs/`.
