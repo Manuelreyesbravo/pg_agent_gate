@@ -104,6 +104,10 @@ after=$(agent -c "select agent_gate.propose(\$s\$update book set body = 'after' 
 expect "an agent from before the upgrade still commits" '"outcome": "kept"' \
     "$(agent -c "select agent_gate.commit($(proposal_id "$after"))")"
 expect "and the change is really there" "after" "$(su -c 'select body from book where id = 2')"
+# 0.4.5 knows an agent by its membership in agent_gate_agents, outside the agent's session too
+# (tests/audit10.sh): an agent registered before that has to be given it by the upgrade.
+expect "an agent from before the upgrade carries the mark of an agent" "t" \
+    "$(su -c "select pg_has_role('$AGENT', 'agent_gate_agents', 'MEMBER')")"
 
 # The upgraded surface must BE the fresh one, not resemble it: every function of the gate's
 # schema -- name, arguments, result, strictness, volatility -- compared with a CREATE EXTENSION of

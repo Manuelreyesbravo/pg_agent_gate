@@ -45,3 +45,117 @@ BEGIN
        INTO v_used USING v_from, p_agent;
     RETURN jsonb_build_object('budget', v_budget, 'used', v_used, 'window_seconds', v_window);
 END $$;
+
+-- 0.4.5. The mark of a registered agent role.
+--    PostgreSQL also uses a role's rights outside its own sessions: ANALYZE and the autovacuum
+--    evaluate an index expression as the table's owner, a view or a rule writes with its owner's
+--    privileges, a SECURITY DEFINER function runs as its owner. The library refuses an agent's
+--    rights there (src/hooks.rs), and it knows an agent's role by its membership in this role,
+--    which PostgreSQL caches per backend. WITH INHERIT FALSE, SET FALSE: the membership grants
+--    nothing, it only marks. Roles are global, so a database that already has it uses it, as long
+--    as it cannot log in.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_gate_agents') THEN
+        CREATE ROLE agent_gate_agents NOLOGIN;
+    ELSIF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'agent_gate_agents'
+                                         AND (rolcanlogin OR rolsuper)) THEN
+        RAISE EXCEPTION 'pg_agent_gate: role agent_gate_agents exists and can log in or is a superuser'
+            USING HINT = 'The gate uses this role only as a mark of its agents. Drop it or make it NOLOGIN NOSUPERUSER.';
+    END IF;
+END $$;
+
+-- Every role already registered gets the mark.
+DO $$
+DECLARE
+    r name;
+BEGIN
+    FOR r IN SELECT DISTINCT a.role FROM agent_gate_internal.agents a
+               JOIN pg_catalog.pg_roles ar ON ar.rolname = a.role LOOP
+        EXECUTE format('GRANT agent_gate_agents TO %I WITH INHERIT FALSE, SET FALSE', r);
+    END LOOP;
+END $$;
+
+-- register_agent gives the mark; the rest of it is unchanged from 0.4.1.
+CREATE OR REPLACE FUNCTION agent_gate.register_agent(
+    p_name text, p_role regrole, p_description text,
+    p_max_rows integer DEFAULT 1000, p_allow_ddl boolean DEFAULT false,
+    p_requires_approval boolean DEFAULT false,
+    p_max_rows_per_window integer DEFAULT NULL, p_window_seconds integer DEFAULT 3600)
+RETURNS jsonb LANGUAGE plpgsql SET search_path = pg_catalog, agent_gate_internal, pg_temp AS $$
+DECLARE
+    role_name name;
+    is_super  boolean;
+    enforced  text;
+    budget    integer := coalesce(p_max_rows_per_window, p_max_rows);
+    members   text;
+BEGIN
+    SELECT rolname, rolsuper INTO role_name, is_super FROM pg_roles WHERE oid = p_role;
+    IF is_super THEN
+        RAISE EXCEPTION 'pg_agent_gate: % is a superuser, and a superuser can unset agent_gate.agent', role_name
+            USING HINT = 'An agent role that can leave the gate is not behind it. Use a role without SUPERUSER.';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE oid = p_role AND (rolreplication OR rolbypassrls)) THEN
+        RAISE EXCEPTION 'pg_agent_gate: % has REPLICATION or BYPASSRLS, which reach past the gate', role_name
+            USING HINT = 'Use a role without REPLICATION and without BYPASSRLS.';
+    END IF;
+    IF EXISTS (
+        WITH RECURSIVE up(r) AS (
+            SELECT m.roleid FROM pg_auth_members m WHERE m.member = p_role
+            UNION
+            SELECT m.roleid FROM pg_auth_members m JOIN up ON m.member = up.r)
+        SELECT 1 FROM up JOIN pg_roles r ON r.oid = up.r
+         WHERE r.rolsuper OR r.rolreplication OR r.rolbypassrls
+            OR r.rolname IN ('pg_write_all_data', 'pg_execute_server_program', 'pg_write_server_files'))
+    THEN
+        RAISE EXCEPTION 'pg_agent_gate: % is a member, directly or through other roles, of a superuser or of a role that reaches past the gate', role_name
+            USING HINT = 'An agent role must not be able to SET ROLE out from behind the gate. Revoke those memberships.';
+    END IF;
+    -- And nothing can SET ROLE INTO it (0.4.1): a member of the agent role would have its
+    -- privileges in a session the gate does not watch.
+    SELECT string_agg(format('%I', r.rolname), ', ' ORDER BY r.rolname) INTO members
+      FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+     WHERE m.roleid = p_role;
+    IF members IS NOT NULL THEN
+        RAISE EXCEPTION 'pg_agent_gate: % has members (%), and a member can SET ROLE into it in a session the gate does not watch', role_name, members
+            USING HINT = 'An agent role has no members: each agent (or each seat of a broker) logs in AS its own role. REVOKE those memberships first.';
+    END IF;
+    INSERT INTO agent_gate_internal.agents
+        (name, role, max_rows, allow_ddl, description, requires_approval, max_rows_per_window, window_seconds)
+    VALUES (p_name, role_name, p_max_rows, p_allow_ddl, p_description, p_requires_approval, budget, p_window_seconds);
+    EXECUTE format('ALTER ROLE %I SET agent_gate.agent = %L', role_name, p_name);
+    EXECUTE format('GRANT agent_gate_agents TO %I WITH INHERIT FALSE, SET FALSE', role_name);
+    IF current_setting('shared_preload_libraries') ~ '(^|,)\s*"?pg_agent_gate"?\s*(,|$)' THEN
+        enforced := 'shared_preload_libraries';
+    ELSE
+        EXECUTE format('ALTER ROLE %I SET session_preload_libraries = %L', role_name, 'pg_agent_gate');
+        enforced := 'session_preload_libraries, set on the role';
+    END IF;
+    RETURN jsonb_build_object(
+        'agent', p_name, 'role', role_name, 'max_rows', p_max_rows, 'allow_ddl', p_allow_ddl,
+        'requires_approval', p_requires_approval,
+        'max_rows_per_window', budget, 'window_seconds', p_window_seconds,
+        'enforced_by', enforced,
+        'takes_effect', 'on the next connection of that role; existing connections are not behind the gate');
+END $$;
+REVOKE EXECUTE ON FUNCTION agent_gate.register_agent(text, regrole, text, integer, boolean, boolean, integer, integer) FROM PUBLIC;
+
+-- unregister_agent takes it away, once no agent is registered with that role.
+CREATE OR REPLACE FUNCTION agent_gate.unregister_agent(p_name text) RETURNS jsonb
+LANGUAGE plpgsql SET search_path = pg_catalog, agent_gate_internal, pg_temp AS $$
+DECLARE
+    role_name name;
+BEGIN
+    SELECT role INTO role_name FROM agent_gate_internal.agents WHERE name = p_name;
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'pg_agent_gate: no agent named %', p_name;
+    END IF;
+    EXECUTE format('ALTER ROLE %I RESET agent_gate.agent', role_name);
+    DELETE FROM agent_gate_internal.agents WHERE name = p_name;
+    IF NOT EXISTS (SELECT 1 FROM agent_gate_internal.agents WHERE role = role_name)
+       AND EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+        EXECUTE format('REVOKE agent_gate_agents FROM %I', role_name);
+    END IF;
+    RETURN jsonb_build_object('agent', p_name, 'role', role_name,
+        'effect', 'from its next connection the role is an ordinary role; its record stays');
+END $$;
