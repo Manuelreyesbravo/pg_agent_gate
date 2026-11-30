@@ -1,7 +1,10 @@
 -- 0.4.4 -> 0.4.5
 --
--- One function changes: agent_gate_internal._budget(), which every commit calls. Up to 0.4.4
--- it computed the window's start inside its query with clock_timestamp(); a volatile value
+-- Two changes. Agents get a mark, the role agent_gate_agents (at the end of this file): the
+-- library uses it to refuse an agent's privileges outside the agent's session, and every agent
+-- already registered is given it here. And agent_gate_internal._budget(), which every commit
+-- calls, no longer reads the whole record. Up to 0.4.4 it computed the window's start inside
+-- its query with clock_timestamp(); a volatile value
 -- cannot be searched with an index, so each commit read every execution the gate had ever
 -- recorded -- 190 ms per write on a record of 865,000, and growing with it. The start is now
 -- computed first and handed to the sum as a parameter. What it counts does not change.

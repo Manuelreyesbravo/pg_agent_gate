@@ -2,6 +2,38 @@
 
 ## 0.4.5 -- RELEASE-DATE
 
+### Security
+
+**An agent's privileges could be used outside the agent's
+session.** PostgreSQL runs some code as the owner of an object:
+maintenance and the autovacuum evaluate a table's index expressions
+as the table's owner, a view or a rule writes with its owner's
+privileges, and a `SECURITY DEFINER` or trigger function runs as its
+owner. Up to 0.4.4 the gate judged an agent's code only in the
+agent's own sessions. So when an agent role owned objects -- created
+with `allow_ddl`, or given to it with `ALTER ... OWNER TO` -- code
+reached through them by a DBA, an application or the autovacuum
+could write with the agent's privileges, with no proposal, no row
+limit and no record. Affected: 0.1.0 to 0.4.4. Found in the
+project's own review; no report of use.
+
+0.4.5 refuses, in a session that is not an agent's and while the
+current user is an agent: the start of any function an agent owns,
+the start of a built-in the floor stops (`set_config()` included),
+and a write with the agent's privileges to a relation the agent does
+not own. The cost: maintenance of an agent's table whose index or
+statistics call the agent's code now fails instead of running
+(`docs/limits.md`). Agents are recognised by membership in a new
+role, `agent_gate_agents`, which `register_agent` grants and the
+upgrade gives to every registered agent.
+
+Upgrade: install the new library, restart if it is in
+`shared_preload_libraries`, and run `ALTER EXTENSION pg_agent_gate
+UPDATE`. Until then: take `allow_ddl` away from agents, and drop or
+reassign to a role that is not an agent the objects agent roles own.
+
+### Other changes
+
 **A write's cost no longer grows with the record.** Every commit counts what its agent
 already kept in the budget's window (`agent_gate_internal._budget()`). Up to 0.4.4 the
 window's start was computed inside that query with `clock_timestamp()`; a volatile value
@@ -15,7 +47,7 @@ before, 5.5 ms after for a window of an hour, 37 ms for a day. What is counted d
 `tests/budget.sh` case 8 plants 200,000 kept acts older than the window and checks that a
 commit does not read the executions table from end to end; against 0.4.4 it fails.
 `make bench` could not see this: it starts from an empty record (`docs/cost.md` now says so).
-Upgrade with `ALTER EXTENSION pg_agent_gate UPDATE`; the library is 0.4.4's (comments aside).
+The same `ALTER EXTENSION pg_agent_gate UPDATE` brings it.
 
 What else changes is how the project reads:
 
