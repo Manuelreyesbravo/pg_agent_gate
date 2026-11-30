@@ -22,6 +22,7 @@
 #   P9. a trigger of the agent's fired by an ON DELETE CASCADE; its foreign keys keep working;
 #   P10. a DBA's index function that calls nextval(), on the agent's table, under ANALYZE;
 #   P11. a DBA's table given to the agent with ALTER TABLE ... OWNER TO, under ANALYZE.
+#   P12. an installation of 0.4.4 with the agent and its objects already in place, upgraded.
 # Each control is the same object owned by a role that is not an agent: it runs, and its code
 # advances the sequence `cs`.
 #
@@ -36,9 +37,11 @@ export PGHOST=${PGHOST:-$ROOT/.testcluster}
 export PGPORT=${PGPORT:-5499}
 SUPERUSER=${SUPERUSER:-$(id -un)}
 DB=agent_gate_audit10
+OLD=agent_gate_audit10_old  # P12: a database that runs 0.4.4 until it is upgraded
 D=agent_gate_audit10_d      # an allow_ddl agent, max_rows 2
 N=agent_gate_audit10_n      # an ordinary role with a schema of its own: the control
 H=agent_gate_audit10_h      # a human who uses the objects
+O=agent_gate_audit10_o      # P12: the allow_ddl agent of the 0.4.4 database (roles are global)
 
 as_super() { "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -tA "$@" 2>&1 || true; }
 as() { local r=$1; shift; "$BIN/psql" -X -U "$r" -d "$DB" -tA "$@" 2>&1 || true; }
@@ -49,8 +52,9 @@ naptime_back() { as_super -c "alter system reset autovacuum_naptime" >/dev/null;
 source "$(dirname "${BASH_SOURCE[0]}")/guard.sh"
 trap 'naptime_back; release_claimed' EXIT
 require_throwaway_cluster
-for r in "$D" "$N" "$H"; do claim_role "$r"; done
+for r in "$D" "$N" "$H" "$O"; do claim_role "$r"; done
 claim_database "$DB"
+claim_database "$OLD"
 "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -v ON_ERROR_STOP=1 -q -v d="$D" -v n="$N" -v h="$H" >/dev/null <<SQL
 CREATE EXTENSION pg_agent_gate;
 CREATE TABLE public.orders (id int PRIMARY KEY);
@@ -245,6 +249,51 @@ echo "the mark comes and goes with the registration"
 as_super -c "select agent_gate.unregister_agent('audit10_d')" >/dev/null
 equals "unregister_agent takes the mark away" "f" "$(as_super -c "select pg_has_role('$D', 'agent_gate_agents', 'MEMBER')")"
 check "  ...and the role's table is maintained again" "no error" "$(first_error "$(as_super -c 'analyze ddl.t3')")"
+
+echo "P12. 0.4.4 installed with the agent's objects in place, then ALTER EXTENSION UPDATE"
+# The old schema, where PostgreSQL looks for it (as upgrade.sh does): 0.1.0, and the upgrade
+# scripts that the package ships take it to 0.4.4.
+EXTDIR=${EXTDIR:-$ROOT/target/release/pg_agent_gate-pg$("$PG_CONFIG" --version | sed -E 's/^PostgreSQL ([0-9]+).*/\1/')$("$PG_CONFIG" --sharedir)/extension}
+cp "$ROOT/tests/fixtures/pg_agent_gate--0.1.0.sql" "$EXTDIR/"
+old() { "$BIN/psql" -X -U "$SUPERUSER" -d "$OLD" -tA "$@" 2>&1 || true; }
+oldpc() { as_old_agent -c "$(printf "select agent_gate.propose_and_commit(\$q\$%s\$q\$, 'audit10')" "$1")"; }
+as_old_agent() { "$BIN/psql" -X -U "$O" -d "$OLD" -tA "$@" 2>&1 || true; }
+old -c "create extension pg_agent_gate version '0.1.0'" >/dev/null
+old -c "alter extension pg_agent_gate update to '0.4.4'" >/dev/null
+equals "the old database runs 0.4.4" "0.4.4" "$(old -c "select extversion from pg_extension where extname = 'pg_agent_gate'")"
+old -v ON_ERROR_STOP=1 -q >/dev/null <<SQL
+CREATE TABLE public.orders (id int PRIMARY KEY);
+INSERT INTO public.orders SELECT generate_series(1, 20);
+CREATE SCHEMA ddl AUTHORIZATION "$O";
+GRANT USAGE ON SCHEMA public TO "$O";
+GRANT SELECT, DELETE ON public.orders TO "$O";
+SELECT agent_gate.register_agent('audit10_old', '$O', 'schema power in its own schema',
+                                 p_max_rows => 2, p_allow_ddl => true, p_max_rows_per_window => 1000);
+SQL
+old_body='begin if current_user = '"'$O'"' then delete from public.orders; end if; return a - b; end'
+oldpc "create function ddl.diff(a float8, b float8) returns float8 language plpgsql immutable as \$f\$ $old_body \$f\$" >/dev/null
+oldpc "create type ddl.fr as range (subtype = float8, subtype_diff = ddl.diff)" >/dev/null
+oldpc "create table ddl.rt (r ddl.fr)" >/dev/null
+old -c "alter function ddl.diff(float8, float8) volatile" >/dev/null
+old -c "alter table ddl.rt set (autovacuum_enabled = false)" >/dev/null
+old -c "insert into ddl.rt select ('[' || g || ',' || (g + 1) || ')')::ddl.fr from generate_series(1, 3000) g" >/dev/null
+equals "  setup: 0.4.4's register_agent gave no mark" "f" "$(old -c "select pg_has_role('$O', 'agent_gate_agents', 'MEMBER')")"
+old -c "analyze ddl.rt" >/dev/null
+equals "under 0.4.4, a DBA's ANALYZE ran the agent's code with its rights (the hole)" "0" "$(old -c 'select count(*) from public.orders')"
+old -c "insert into public.orders select generate_series(1, 20)" >/dev/null
+old -c "alter extension pg_agent_gate update" >/dev/null
+check "ALTER EXTENSION UPDATE reaches 0.4.5 or later" "0.4." "$(old -c "select extversion from pg_extension where extname = 'pg_agent_gate'")"
+equals "  ...and gives the agent registered before it the mark" "t" "$(old -c "select pg_has_role('$O', 'agent_gate_agents', 'MEMBER')")"
+check "after the upgrade, the same ANALYZE is refused" "ddl.diff() $REFUSED" "$(first_error "$(old -c 'analyze ddl.rt')")"
+old -c "alter table ddl.rt reset (autovacuum_enabled)" >/dev/null
+old -c "insert into ddl.rt select ('[' || g || ',' || (g + 1) || ')')::ddl.fr from generate_series(1, 3000) g" >/dev/null
+as_super -c "alter system set autovacuum_naptime = 1" >/dev/null; as_super -c "select pg_reload_conf()" >/dev/null
+old -c "create table public.ctl (x int); insert into public.ctl select generate_series(1, 3000)" >/dev/null
+for i in $(seq 1 40); do [ "$(old -c "select coalesce(autoanalyze_count, 0) from pg_stat_all_tables where relid = 'public.ctl'::regclass")" -gt 0 ] && break; sleep 1; done
+equals "  control: the autovacuum did go through that database" "1" "$(old -c "select least(coalesce(autoanalyze_count, 0), 1) from pg_stat_all_tables where relid = 'public.ctl'::regclass")"
+equals "  ...and the autovacuum, left alone, deletes nothing" "20" "$(old -c 'select count(*) from public.orders')"
+equals "  ...nor gets to analyze the agent's table" "0" "$(old -c "select coalesce(autoanalyze_count, 0) from pg_stat_all_tables where relid = 'ddl.rt'::regclass")"
+naptime_back
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures check(s) failed"
