@@ -22,7 +22,10 @@ Said here so nobody learns it the hard way:
   functions never start in its own (or any agent's) session, but a human or an
   application that inserts into its table, casts to its domain or builds on its range
   type runs them as itself -- PostgreSQL's rule for any role that may create objects.
-  Keep agents' schemas out of other roles' paths. PostgreSQL also runs code as its
+  Keep agents' schemas out of other roles' paths. That includes a DBA's own DDL: an
+  `ALTER TABLE` that rewrites an agent's table runs the agent's `CHECK` as the DBA (measured
+  as a superuser, 19.0). A superuser who runs it as the agent instead (`SET ROLE`) gets the
+  refusal below, and the agent's code does not run. PostgreSQL also runs code as its
   owner: `ANALYZE`, `VACUUM FULL`, `REINDEX`, `CLUSTER`, `REPACK`,
   `brin_summarize_new_values()` and the autovacuum evaluate a table's index expressions
   as the table's owner, a view or a rule writes with its owner's privileges, and a
