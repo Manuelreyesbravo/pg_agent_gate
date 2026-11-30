@@ -46,10 +46,28 @@
 //! (context.rs). What an allow_ddl agent's DDL drops or alters is judged here too, object by object
 //! (reach.rs).
 //!
-//! The common case is free. Once preloaded, these run on every statement of
-//! every session, and almost none belong to an agent. Each hook first asks two
-//! questions that allocate nothing -- is the gate's own SQL running, is the
-//! agent setting non-empty -- and returns. Only an agent session pays for more.
+//! Outside the agent's session. PostgreSQL also runs code as its OWNER in sessions that are not
+//! the agent's: ANALYZE, VACUUM FULL, REINDEX, CLUSTER and the autovacuum evaluate a table's index
+//! expressions as the table's owner; a view or a rule writes with its owner's privileges; a
+//! SECURITY DEFINER function or a trigger function runs as its owner. When that owner is an agent,
+//! the agent's rights would be used with no proposal behind them. So, in a session that is not an
+//! agent's, while the current user is a registered agent (a member of the `agent_gate_agents`
+//! mark, see agents_mark()):
+//!   * no function an agent owns starts (definer_guard, on the fmgr path; object_access, on the
+//!     executor's);
+//!   * no built-in starts that changes state outside counted rows, runs SQL from a text, or is
+//!     set_config() -- the floor's own classes (outside_floor) -- whoever's code calls it;
+//!   * nothing writes, with an agent's rights, to a relation that agent does not own
+//!     (agent_rights_outside). Its own relations stay writable: an FK check locks the referenced
+//!     row FOR KEY SHARE, which PostgreSQL counts as an UPDATE, as the referenced table's owner.
+//! What this costs a DBA is in docs/limits.md: maintenance of a table whose index runs an agent's
+//! code fails instead of running.
+//!
+//! What every other session pays. Once preloaded, these run on every statement of every session,
+//! and almost none belong to an agent. In an agent's session the gate does its work; in any other
+//! the hooks ask whether the current user is a member of the mark -- a lookup in the membership
+//! list PostgreSQL already caches per backend -- once per function started, per relation written
+//! and per non-built-in function looked up, and return.
 //!
 //! What it does not cover, here and in the README:
 //! * the fast-path function-call protocol (PQfn) skips the parser; the
@@ -84,6 +102,7 @@ static mut PREV_EXECUTOR_START: pg_sys::ExecutorStart_hook_type = None;
 static mut PREV_FMGR: pg_sys::fmgr_hook_type = None;
 static mut PREV_NEEDS_FMGR: pg_sys::needs_fmgr_hook_type = None;
 static mut PREV_OBJECT_ACCESS: pg_sys::object_access_hook_type = None;
+static mut PREV_CHECK_PERMS: pg_sys::ExecutorCheckPerms_hook_type = None;
 static mut INSTALLED: bool = false;
 
 pub(crate) fn installed() -> bool {
@@ -106,6 +125,13 @@ pub(crate) unsafe fn install() {
     pg_sys::needs_fmgr_hook = Some(needs_floor);
     PREV_OBJECT_ACCESS = pg_sys::object_access_hook;
     pg_sys::object_access_hook = Some(object_access);
+    PREV_CHECK_PERMS = pg_sys::ExecutorCheckPerms_hook;
+    pg_sys::ExecutorCheckPerms_hook = Some(agent_rights_outside);
+    pg_sys::CacheRegisterSyscacheCallback(
+        pg_sys::SysCacheIdentifier::AUTHOID as _,
+        Some(mark_changed),
+        pg_sys::Datum::from(0),
+    );
     INSTALLED = true;
 }
 
@@ -362,6 +388,17 @@ unsafe extern "C-unwind" fn definer_guard(
     {
         state::event_trigger_leave();
     }
+    // Outside an agent's session, a function an agent owns does not start with an agent's rights
+    // (the module comment). This is the path of what C code calls: an index expression under
+    // ANALYZE, a trigger, a range's subtype_diff.
+    if !agent
+        && event == pg_sys::FmgrHookEventType::FHET_START
+        && !flinfo.is_null()
+        && is_agent_role(pg_sys::GetUserId())
+        && proc_owner((*flinfo).fn_oid).is_some_and(|o| unsafe { is_agent_role(o) })
+    {
+        outside_refuse(format!("{}", function_name((*flinfo).fn_oid)));
+    }
     let floor_on = agent && state::floor_applies();
     if event == pg_sys::FmgrHookEventType::FHET_START
         && (state::proposal_running() || floor_on)
@@ -416,11 +453,13 @@ unsafe extern "C-unwind" fn needs_floor(oid: pg_sys::Oid) -> bool {
             return true;
         }
     }
-    if !crate::agent_is_set()
-        || oid.to_u32() < pg_sys::FirstNormalObjectId
-        || !pg_sys::IsTransactionState()
-    {
+    if oid.to_u32() < pg_sys::FirstNormalObjectId || !pg_sys::IsTransactionState() {
         return false;
+    }
+    if !crate::agent_is_set() {
+        // Outside an agent's session, route the functions an agent owns, so that definer_guard
+        // sees each start, whatever user it starts as.
+        return proc_owner(oid).is_some_and(|o| unsafe { is_agent_role(o) });
     }
     crate::context::remember();
     // Routed: what the floor stops; an event trigger's function, so that definer_guard knows when
@@ -793,6 +832,18 @@ unsafe extern "C-unwind" fn object_access(
     // This is one of the floor's two paths (see the module comment and floor()): a domain's CHECK
     // and an aggregate's transition function come here too, and what C code calls through a cache
     // goes to definer_guard.
+    // Outside an agent's session, with an agent's rights, no proposal authorizes anything: no
+    // function of an agent's starts, and no built-in that changes state outside counted rows, runs
+    // SQL from a text or sets a parameter -- whoever's code calls it (a DBA's index function that
+    // calls nextval() on a table an agent owns).
+    if access == pg_sys::ObjectAccessType::OAT_FUNCTION_EXECUTE
+        && !crate::agent_is_set()
+        && is_agent_role(pg_sys::GetUserId())
+    {
+        if let Some(what) = outside_floor(object_id) {
+            outside_refuse(what);
+        }
+    }
     if access == pg_sys::ObjectAccessType::OAT_FUNCTION_EXECUTE && crate::agent_is_set() {
         crate::context::remember();
         if state::floor_applies() {
@@ -1222,4 +1273,139 @@ unsafe fn function_identity(oid: pg_sys::Oid) -> (String, String) {
         CStr::from_ptr(schema).to_string_lossy().into_owned()
     };
     (schema, name)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The floor outside the agent's session (the module comment).
+
+/// The role every registered agent is a member of (register_agent grants it WITH INHERIT FALSE,
+/// SET FALSE: a mark, not a grant of anything). Its OID is looked up once and forgotten whenever
+/// pg_authid changes, so a mark dropped and created again is found again. Without the mark --
+/// the extension not created in this cluster -- nothing here applies.
+static mut AGENTS_MARK: pg_sys::Oid = pg_sys::InvalidOid;
+static mut AGENTS_MARK_KNOWN: bool = false;
+
+unsafe fn agents_mark() -> pg_sys::Oid {
+    if !AGENTS_MARK_KNOWN {
+        AGENTS_MARK = pg_sys::get_role_oid(c"agent_gate_agents".as_ptr(), true);
+        AGENTS_MARK_KNOWN = true;
+    }
+    AGENTS_MARK
+}
+
+#[pg_guard]
+unsafe extern "C-unwind" fn mark_changed(
+    _arg: pg_sys::Datum,
+    _cacheid: std::os::raw::c_int,
+    _hashvalue: u32,
+) {
+    AGENTS_MARK_KNOWN = false;
+}
+
+/// Is this role a registered agent? A membership PostgreSQL already caches per backend.
+unsafe fn is_agent_role(role: pg_sys::Oid) -> bool {
+    let mark = agents_mark();
+    mark != pg_sys::InvalidOid && role != mark && pg_sys::is_member_of_role_nosuper(role, mark)
+}
+
+unsafe fn proc_owner(oid: pg_sys::Oid) -> Option<pg_sys::Oid> {
+    let tup = pg_sys::SearchSysCache1(
+        pg_sys::SysCacheIdentifier::PROCOID as _,
+        pg_sys::Datum::from(oid),
+    );
+    if tup.is_null() {
+        return None;
+    }
+    let owner = (*pg_sys::heap_tuple_get_struct::<pg_sys::FormData_pg_proc>(tup)).proowner;
+    pg_sys::ReleaseSysCache(tup);
+    Some(owner)
+}
+
+fn outside_refuse(what: String) -> ! {
+    ErrorReport::new(
+        PgSqlErrorCode::ERRCODE_INSUFFICIENT_PRIVILEGE,
+        format!(
+            "pg_agent_gate: {what} would run with an agent's rights outside the agent's session"
+        ),
+        "pg_agent_gate",
+    )
+    .set_detail(
+        "PostgreSQL runs maintenance, views, rules, triggers and SECURITY DEFINER functions as \
+         their owner; an agent's rights are used only through a proposal",
+    )
+    .report(PgLogLevel::ERROR);
+    unreachable!()
+}
+
+/// ExecutorCheckPerms_hook: outside an agent's session, nothing writes with an agent's rights --
+/// a view's or a rule's owner (checkAsUser), or the current user that maintenance or a SECURITY
+/// DEFINER function switched to.
+#[pg_guard]
+unsafe extern "C-unwind" fn agent_rights_outside(
+    range_table: *mut pg_sys::List,
+    perminfos: *mut pg_sys::List,
+    ereport_on_violation: bool,
+) -> bool {
+    if let Some(prev) = PREV_CHECK_PERMS {
+        if !prev(range_table, perminfos, ereport_on_violation) {
+            return false;
+        }
+    }
+    if crate::agent_is_set() || agents_mark() == pg_sys::InvalidOid || perminfos.is_null() {
+        return true;
+    }
+    let writes = (pg_sys::ACL_INSERT | pg_sys::ACL_UPDATE | pg_sys::ACL_DELETE) as pg_sys::AclMode;
+    let list = pgrx::PgList::<pg_sys::RTEPermissionInfo>::from_pg(perminfos);
+    for info in list.iter_ptr() {
+        if (*info).requiredPerms & writes == 0 {
+            continue;
+        }
+        let user = if (*info).checkAsUser != pg_sys::InvalidOid {
+            (*info).checkAsUser
+        } else {
+            pg_sys::GetUserId()
+        };
+        // The agent's own relations are its own business (an FK check or an ON DELETE CASCADE on
+        // its tables); what is refused is a write, with its rights, to someone else's.
+        if is_agent_role(user) && rel_owner((*info).relid) != Some(user) {
+            if !ereport_on_violation {
+                return false;
+            }
+            outside_refuse(format!(
+                "a write to {}",
+                CStr::from_ptr(pg_sys::get_rel_name((*info).relid)).to_string_lossy()
+            ));
+        }
+    }
+    true
+}
+
+unsafe fn rel_owner(relid: pg_sys::Oid) -> Option<pg_sys::Oid> {
+    let tup = pg_sys::SearchSysCache1(
+        pg_sys::SysCacheIdentifier::RELOID as _,
+        pg_sys::Datum::from(relid),
+    );
+    if tup.is_null() {
+        return None;
+    }
+    let owner = (*pg_sys::heap_tuple_get_struct::<pg_sys::FormData_pg_class>(tup)).relowner;
+    pg_sys::ReleaseSysCache(tup);
+    Some(owner)
+}
+
+/// What does not start with an agent's rights outside its session: a function an agent owns, and
+/// the built-ins the floor stops (builtin_class) plus set_config().
+unsafe fn outside_floor(oid: pg_sys::Oid) -> Option<String> {
+    if oid.to_u32() >= pg_sys::FirstNormalObjectId {
+        return proc_owner(oid)
+            .is_some_and(|o| unsafe { is_agent_role(o) })
+            .then(|| function_name(oid).to_string());
+    }
+    if oid == pg_sys::Oid::from(pg_sys::F_SET_CONFIG) {
+        return Some(function_name(oid).to_string());
+    }
+    match builtin_class(oid) {
+        Builtin::Plain => None,
+        _ => Some(function_name(oid).to_string()),
+    }
 }
