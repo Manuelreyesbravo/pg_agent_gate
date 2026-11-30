@@ -21,8 +21,21 @@ Said here so nobody learns it the hard way:
 * **Code an `allow_ddl` agent plants runs for whoever uses its objects.** Its
   functions never start in its own (or any agent's) session, but a human or an
   application that inserts into its table, casts to its domain or builds on its range
-  type runs them with their own rights -- PostgreSQL's rule for any role that may
-  create objects. Keep agents' schemas out of other roles' paths. In an agent's own
+  type runs them as itself -- PostgreSQL's rule for any role that may create objects.
+  Keep agents' schemas out of other roles' paths. PostgreSQL also runs code as its
+  owner: `ANALYZE`, `VACUUM FULL`, `REINDEX`, `CLUSTER`, `REPACK`,
+  `brin_summarize_new_values()` and the autovacuum evaluate a table's index expressions
+  as the table's owner, a view or a rule writes with its owner's privileges, and a
+  `SECURITY DEFINER` or trigger function runs as its owner. Where that owner is an agent,
+  outside the agent's session, the gate refuses (0.4.5): no function an agent owns starts,
+  nor a built-in that changes state, runs SQL from a text or is `set_config()`, and nothing
+  writes with the agent's rights to a relation it does not own. What that costs: the
+  maintenance of an agent's table whose index or statistics call the agent's code fails
+  instead of running, and the autovacuum leaves it without statistics and logs the refusal
+  on each pass. Writes with an agent's rights to its own relations outside its session (an
+  `ON DELETE CASCADE` into its table) still pass, and no budget counts them. Logical
+  replication into a table an agent owns, which applies as the table's owner, is not
+  measured. In an agent's own
   session, what its objects call is its code (third review of 0.4.3): a `VOLATILE`
   function of another role's that an object of the agent's calls -- a domain's `CHECK`, a
   default, an index, a trigger -- is judged as the statement's own call. Native code (C,

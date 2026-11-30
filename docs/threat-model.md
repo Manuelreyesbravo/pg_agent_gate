@@ -33,6 +33,12 @@ read a definer function's body or re-decide what a view may show.
   the sessions of other roles do not load the gate, and a superuser's session
   that has not loaded it can still `GRANT` the agent role to another (measured on
   18.6, 2026-11-12): don't, or preload it;
+* nor do its rights work for it outside its session (0.4.5): where PostgreSQL runs
+  code as an object's owner -- maintenance and the autovacuum evaluating an index
+  expression, a view or a rule writing, a `SECURITY DEFINER` or trigger function --
+  and that owner is an agent, no function of the agent's starts, nor a built-in that
+  changes state, and nothing is written with its rights outside its own relations
+  (what that costs and leaves out: `docs/limits.md`);
 * the context its row-level policies read cannot be moved -- not by `SET`, not
   at connection start, not by `set_config()` inside a proposal: in the statement,
   in SQL passed to a function as text, in a function's body, a constraint or a
