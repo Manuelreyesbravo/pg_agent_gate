@@ -97,9 +97,12 @@ marking() {
             execute format('alter function %s $1', r);
         end loop; end \$m\$" >/dev/null
 }
+# Read the effect, then put it back, so that a path that fails does not fail the next ones too.
 untouched() {
     equals "$1: orders untouched" "20" "$(as_super -c 'select count(*) from public.orders')"
     equals "$1: s untouched" "f" "$(as_super -c 'select is_called from public.s')"
+    as_super -c "insert into public.orders select g from generate_series(1, 20) g on conflict do nothing" >/dev/null
+    as_super -c "select setval('public.s', 1, false)" >/dev/null
 }
 cs_now() { as_super -c "select case when is_called then last_value else 0 end from public.cs"; }
 ran() {
