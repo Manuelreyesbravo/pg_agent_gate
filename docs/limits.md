@@ -39,8 +39,10 @@ Said here so nobody learns it the hard way:
   DEFAULT` into an agent's table whose default calls `nextval()` -- fails, and with it the
   `DELETE` on the referenced table. Writes with an agent's rights to its own relations outside its session (an
   `ON DELETE CASCADE` into its table) still pass, and no budget counts them. Logical
-  replication into a table an agent owns, which applies as the table's owner, is not
-  measured. In an agent's own
+  replication applies as the table's owner: into an agent's table whose index calls the
+  agent's code, the apply is refused and the subscription stops there, retrying (measured
+  on 19.0); with `run_as_owner = true` it applies as the subscription's owner instead, and
+  the agent's code runs with that role's rights, as in the DBA's DDL above. In an agent's own
   session, what its objects call is its code (third review of 0.4.3): a `VOLATILE`
   function of another role's that an object of the agent's calls -- a domain's `CHECK`, a
   default, an index, a trigger -- is judged as the statement's own call. Native code (C,

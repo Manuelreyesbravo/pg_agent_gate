@@ -4,27 +4,27 @@
 
 ### Security
 
-**An agent's privileges could be used outside the agent's
-session.** PostgreSQL runs some code as the owner of an object:
-maintenance and the autovacuum evaluate a table's index expressions
-as the table's owner, a view or a rule writes with its owner's
-privileges, and a `SECURITY DEFINER` or trigger function runs as its
-owner. Up to 0.4.4 the gate judged an agent's code only in the
-agent's own sessions. So when an agent role owned objects -- created
-with `allow_ddl`, or given to it with `ALTER ... OWNER TO` -- code
-reached through them by a DBA, an application or the autovacuum
-could write with the agent's privileges, with no proposal, no row
-limit and no record. Affected: 0.1.0 to 0.4.4. Found in the
-project's own review; no report of use.
+**An agent's privileges could be used outside the agent's session.**
+PostgreSQL runs some code as the owner of an object: maintenance and the
+autovacuum evaluate a table's index expressions as the table's owner, a
+view or a rule writes with its owner's privileges, a `SECURITY DEFINER`
+or trigger function runs as its owner, and logical replication applies
+as the table's owner. Up to 0.4.4 the gate judged an agent's code only
+in the agent's own sessions. So when an agent role owned objects --
+created with `allow_ddl`, or given to it with `ALTER ... OWNER TO` --
+code reached through them by a DBA, an application or the autovacuum
+could write with the agent's privileges, with no proposal, no row limit
+and no record. Affected: 0.1.0 to 0.4.4. Found in the project's own
+review; no report of use.
 
-0.4.5 refuses, in a session that is not an agent's and while the
-current user is an agent: the start of any function an agent owns,
-the start of a built-in the floor stops (`set_config()` included),
-and a write with the agent's privileges to a relation the agent does
-not own. The cost: maintenance of an agent's table whose index or
-statistics call the agent's code now fails instead of running
-(`docs/limits.md`). Agents are recognised by membership in a new
-role, `agent_gate_agents`, which `register_agent` grants and the
+0.4.5 refuses, in a session that is not an agent's and while the current
+user is an agent: the start of any function an agent owns, the start of
+a built-in the floor stops (`set_config()` included), and a write with
+the agent's privileges to a relation the agent does not own. The cost:
+maintenance of an agent's table whose index or statistics call the
+agent's code now fails instead of running, and a subscription into such
+a table stops (`docs/limits.md`). Agents are recognised by membership in
+a new role, `agent_gate_agents`, which `register_agent` grants and the
 upgrade gives to every registered agent.
 
 Upgrade: install the new library, restart if it is in
