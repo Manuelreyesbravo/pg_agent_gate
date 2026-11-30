@@ -32,7 +32,9 @@ Said here so nobody learns it the hard way:
   writes with the agent's rights to a relation it does not own. What that costs: the
   maintenance of an agent's table whose index or statistics call the agent's code fails
   instead of running, and the autovacuum leaves it without statistics and logs the refusal
-  on each pass. Writes with an agent's rights to its own relations outside its session (an
+  on each pass; and a referential action that runs as the agent -- an `ON DELETE SET
+  DEFAULT` into an agent's table whose default calls `nextval()` -- fails, and with it the
+  `DELETE` on the referenced table. Writes with an agent's rights to its own relations outside its session (an
   `ON DELETE CASCADE` into its table) still pass, and no budget counts them. Logical
   replication into a table an agent owns, which applies as the table's owner, is not
   measured. In an agent's own
