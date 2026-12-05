@@ -250,6 +250,17 @@ Said here so nobody learns it the hard way:
   no `set_config()`, no `SECURITY DEFINER` under it). Marking functions honestly
   is a prerequisite for the DBA's functions; a function the agent can alter is
   refused whatever it is marked (0.4.2).
+* **The write budget counts a write when its transaction commits (0.4.5).** The library charges
+  `agent_gate_internal.budget_spent` at PRE_COMMIT, after the deferred triggers, so a verb that
+  waited -- on a lock, on `pg_sleep()`, behind the agent's other sessions -- and a write kept in
+  a transaction left open are counted from that moment (`tests/budget.sh`, cases 9 to 11). Up to
+  0.4.4 the window counted from the verb's start, and six sessions of one agent kept 18 rows in
+  one burst against a budget of 3 (measured on 0.4.5 before the change). What is left between
+  the charge and the commit is PostgreSQL's own commit: the WAL flush, and the wait for a
+  synchronous standby where the DBA configures one (an agent cannot set `synchronous_commit`
+  unless the DBA adds it to `agent_gate.settable`). A write becomes visible that much after it
+  is charged, and the next write's window is short by as much. How long an agent can make that
+  last -- a write whose WAL is large, for one -- is not measured.
 * **The record is transactional.** Inside an explicit transaction that the
   caller rolls back, the record rolls back too; so does a `propose_and_commit`
   that is cancelled, or that fails outside the gate's own subtransaction, where

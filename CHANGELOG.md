@@ -32,6 +32,27 @@ Upgrade: install the new library, restart if it is in
 UPDATE`. Until then: take `allow_ddl` away from agents, and drop or
 reassign to a role that is not an agent the objects agent roles own.
 
+**An agent could write past its budget by making its own write wait.** The
+budget counted a write from the moment its verb started, and an agent
+decides how long its verb takes and when its transaction commits. A verb
+that waited -- on a lock the agent held from another of its sessions (its
+own table, a row, a transaction advisory lock), on `pg_sleep()` in its own
+statement, or behind its own sessions queued on the agent's row -- or a
+write kept in a transaction left open past the window, was not counted by
+the next write. Measured on 0.4.5 before this change, with a budget of 3
+rows per 10 seconds: six sessions of one agent queued behind one open
+transaction kept 18 rows in one burst, and each of the other paths kept 6
+rows within one window. Affected: 0.4.0 to 0.4.4, which count from the
+verb's start the same way (read in the code, not measured on each).
+Found in the project's own review; no report of use.
+
+0.4.5 charges the budget when the transaction commits: the library writes
+what each agent kept to `agent_gate_internal.budget_spent` at PRE_COMMIT,
+after the deferred triggers, and the budget sums those rows; what the
+transaction kept and has not charged yet is added in memory. The upgrade
+charges what was kept before it at the end of its verb, the best the
+record knows. `tests/budget.sh` cases 9 to 11.
+
 ### Other changes
 
 **A write's cost no longer grows with the record.** Every commit counts what its agent
@@ -42,7 +63,9 @@ recorded. Measured on a record of 865,000 executions (an agent that writes all d
 months): 190 ms of each write was that count, with four parallel workers, to find 3,460 rows.
 The start is now computed first and handed to the query as a parameter (`EXECUTE ... USING`,
 planned with the value each time): on the same record the count reads the window's rows
-through `executions_kept_commit_at`, 15 ms. On a synthetic record of 870,000, per call: 230 ms
+through `executions_kept_commit_at`, 15 ms. (From the Security change above the count reads
+`agent_gate_internal.budget_spent` through `budget_spent_agent_at` instead; these figures were
+measured on the executions path and are not re-measured.) On a synthetic record of 870,000, per call: 230 ms
 before, 5.5 ms after for a window of an hour, 37 ms for a day. What is counted does not change.
 `tests/budget.sh` case 8 plants 200,000 kept acts older than the window and checks that a
 commit does not read the executions table from end to end; against 0.4.4 it fails.
