@@ -96,6 +96,42 @@ fn call_internal<T: FromDatum + IntoDatum>(query: &str, args: &[DatumWithOid]) -
     })
 }
 
+/// Whether this database's schema charges the budget at commit (0.4.5 and later). Between
+/// installing this library and ALTER EXTENSION UPDATE the schema is older: then the budget is
+/// what that schema counts (the kept executions since the verb's start), as before, and nothing
+/// is charged at commit -- `_spend` does not exist there, and calling it would abort every
+/// transaction in which an agent kept a write (tests/audit10.sh runs 0.4.4's schema).
+fn budget_charged_at_commit() -> bool {
+    read_internal::<bool>(
+        "select to_regprocedure('agent_gate_internal._spend(text,bigint)') is not null",
+        &[],
+    )
+    .unwrap_or(false)
+}
+
+/// At PRE_COMMIT (state.rs): charge each agent's budget with what this transaction kept, at the
+/// time of the commit. The window counts from here.
+pub(crate) fn charge_budgets() {
+    let spent = state::take_spent();
+    if spent.is_empty() {
+        return;
+    }
+    // The statement that called the verbs is over: no snapshot is active at PRE_COMMIT, as when
+    // PostgreSQL fires the deferred triggers, which push one the same way. An error in between
+    // aborts the transaction, and the abort pops it.
+    unsafe { pg_sys::PushActiveSnapshot(pg_sys::GetTransactionSnapshot()) };
+    for (agent, rows) in spent {
+        let charged: Option<i64> = call_internal(
+            "select agent_gate_internal._spend($1, $2)",
+            &[agent.into(), rows.into()],
+        );
+        if charged != Some(rows) {
+            error!("pg_agent_gate: an agent's write budget could not be charged, so this transaction cannot commit");
+        }
+    }
+    unsafe { pg_sys::PopActiveSnapshot() };
+}
+
 /// The gate's own SQL that only READS. Read-only SPI: no transaction id, so no
 /// commit record and no flush. The record functions called this way are
 /// VOLATILE plpgsql, and read with a fresh snapshot inside.
@@ -897,7 +933,18 @@ fn execute(proposal: i64, mode: Mode) -> Value {
             read_internal(q, &[who.agent.clone().into(), false.into()])
         };
         found
-            .and_then(|JsonB(b)| Some((b["budget"].as_i64()?, b["used"].as_i64()?)))
+            .and_then(|JsonB(b)| {
+                // What the record holds, plus what this transaction kept and charges at commit.
+                Some((
+                    b["budget"].as_i64()?,
+                    b["used"].as_i64()?
+                        + if budget_charged_at_commit() {
+                            state::spent_unrecorded(&who.agent)
+                        } else {
+                            0
+                        },
+                ))
+            })
             .map(Some)
             .ok_or(())
     } else {
@@ -1170,6 +1217,14 @@ fn execute(proposal: i64, mode: Mode) -> Value {
         ms,
         moved,
     );
+    if mode == Mode::Commit
+        && outcome == "kept"
+        && kind != Kind::Read
+        && who.is_agent
+        && budget_charged_at_commit()
+    {
+        state::spend_at_commit(&who.agent, moved.or(rows_affected).unwrap_or(0));
+    }
     log!(
         "pg_agent_gate: agent={} proposal={} mode={} outcome={}",
         who.agent,

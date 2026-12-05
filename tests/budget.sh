@@ -19,12 +19,12 @@ export PGHOST=${PGHOST:-$ROOT/.testcluster}
 export PGPORT=${PGPORT:-5499}
 SUPERUSER=${SUPERUSER:-$(id -un)}
 DB=agent_gate_budget
-ROLE=agent_gate_budget_r          # one role per case: ${ROLE}1 .. ${ROLE}8
+ROLE=agent_gate_budget_r          # one role per case: ${ROLE}1 .. ${ROLE}12
 
 source "$(dirname "${BASH_SOURCE[0]}")/guard.sh"
 trap 'release_claimed' EXIT
 require_throwaway_cluster
-for i in 1 2 3 4 5 6 7 8; do claim_role "$ROLE$i"; done
+for i in 1 2 3 4 5 6 7 8 9 10 11 12; do claim_role "$ROLE$i"; done
 claim_database "$DB"
 
 "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -v ON_ERROR_STOP=1 -q >/dev/null <<SQL
@@ -158,7 +158,8 @@ check "7d. and the record still holds every earlier act" "3" \
 #    computed inside the query with clock_timestamp(), which an index cannot be searched with:
 #    every commit read every execution the gate ever recorded (measured on a record of 865,000:
 #    190 ms per write, and growing). 200,000 kept acts older than the window are planted here;
-#    a commit after them must not read the executions table from end to end.
+#    a commit after them must not read the executions table from end to end. Since 0.4.5 the
+#    budget sums budget_spent: 200,000 old charges are planted there too.
 reset_orders
 agent 8 5 ", p_max_rows_per_window => 100"
 p=$(propose 8 "delete from orders where id = 1" "the act the history is copied from")
@@ -177,19 +178,86 @@ SELECT n.id, e.mode, e.outcome, e.reason, e.rows_affected, e.rows_returned, e.tr
        e.assertions, e.sample, e.duration_ms, e.approved_by, e.rows_moved, n.proposed_at
   FROM agent_gate_internal.executions e, agent_gate_internal.proposals n
  WHERE e.proposal = $p AND e.mode = 'commit' AND n.agent = 'b8' AND n.id <> $p;
+INSERT INTO agent_gate_internal.budget_spent (agent, moved, at)
+SELECT 'b8', 1, now() - interval '2 days' FROM generate_series(1, 200000);
 ANALYZE agent_gate_internal.proposals;
 ANALYZE agent_gate_internal.executions;
+ANALYZE agent_gate_internal.budget_spent;
 SQL
 # check() compares by containment, so each count is bracketed: [5] is not in [15].
 seq_scans() {
     echo "[$(su "select seq_scan from pg_stat_user_tables
-                 where relid = 'agent_gate_internal.executions'::regclass")]"
+                 where relid = 'agent_gate_internal.${1:-executions}'::regclass")]"
 }
 before=$(seq_scans)
+before_spent=$(seq_scans budget_spent)
 p=$(propose 8 "delete from orders where id = 2" "after a long history")
 check "8a. after 200,000 old acts a commit is still kept" '"outcome": "kept"' "$(commit 8 "$p")"
 check "8b. and it did not read the whole record (sequential scans of executions: $before before)" \
     "$before" "$(seq_scans)"
+check "8c. nor every charge of its budget (sequential scans of budget_spent: $before_spent before)" \
+    "$before_spent" "$(seq_scans budget_spent)"
 
 echo
+# 9-11. The window counts a write from its commit (0.4.5). It counted from the verb's start, and an
+#    agent decides how long its own verb waits and when its transaction commits. Measured before
+#    this: four sessions of one agent queued behind its own open transaction each kept 3 rows
+#    (12 against a budget of 3), and so did a write whose transaction stayed open past the window.
+TMP9=$(mktemp -d); trap 'rm -rf "$TMP9"; release_claimed' EXIT
+hold() {  # hold <n> <proposal> <secs> <then>: commit inside a transaction, stay idle, then COMMIT/ROLLBACK
+    { echo "begin;"; echo "select agent_gate.commit($2);"; echo "\\! touch $TMP9/held$1"; echo "\\! sleep $3"; echo "$4;"; } \
+        | "$BIN/psql" -X -q -U "$ROLE$1" -d "$DB" >/dev/null 2>&1
+}
+held() { for _ in $(seq 100); do [ -e "$TMP9/held$1" ] && return; sleep 0.1; done; }
+reset_orders
+agent 9 5 ", p_max_rows_per_window => 3, p_window_seconds => 10"
+h=$(propose 9 "update orders set total = total where id = 40" "holds the agent row")
+q=(); for k in 0 1 2 3; do q+=("$(propose 9 "delete from orders where id between $((1 + 3 * k)) and $((3 + 3 * k))" "queued $k")"); done
+hold 9 "$h" 11 rollback & held 9
+for k in 0 1 2 3; do commit 9 "${q[$k]}" > "$TMP9/q$k" & done
+wait
+check "9a. four sessions queued behind the agent's open transaction: one is kept" "1" \
+    "$(cat "$TMP9"/q* | grep -c '"outcome": "kept"')"
+check "9b. a superuser sees 3 rows gone, not 12" "37" "$(su "select count(*) from orders")"
+
+reset_orders
+agent 10 5 ", p_max_rows_per_window => 3, p_window_seconds => 10"
+p=$(propose 10 "delete from orders where id between 1 and 3" "kept, then held open")
+hold 10 "$p" 11 commit
+p=$(propose 10 "delete from orders where id between 4 and 6" "right after that commit")
+check "10a. a write kept in a transaction held open past the window still counts after its commit" \
+    "write budget" "$(commit 10 "$p")"
+check "10b. a superuser sees 3 rows gone" "37" "$(su "select count(*) from orders")"
+
+reset_orders
+agent 11 5 ", p_max_rows_per_window => 3"
+p1=$(propose 11 "delete from orders where id between 1 and 2" "first in the transaction")
+p2=$(propose 11 "delete from orders where id between 3 and 4" "second in the same transaction")
+out11=$({ echo "begin;"; echo "select agent_gate.commit($p1);"; echo "select agent_gate.commit($p2);"; echo "commit;"; } \
+        | "$BIN/psql" -X -q -tA -U "${ROLE}11" -d "$DB" 2>&1)
+check "11a. two writes in one transaction share the budget" "write budget" "$(sed -n 2p <<<"$out11")"
+check "11b. a superuser sees 2 rows gone" "38" "$(su "select count(*) from orders")"
+
+# 12. The budget is read from a fresh snapshot. Under REPEATABLE READ or SERIALIZABLE a transaction
+#    reads from its first snapshot, so a second session's commit would not be in the sum. The verbs
+#    refuse any level but READ COMMITTED (begin_verb), an agent can set its level (the allowlist has
+#    default_transaction_isolation), and this case holds the refusal to the budget: a session that
+#    opened REPEATABLE READ before another kept 3 rows cannot then keep 3 more.
+reset_orders
+agent 12 5 ", p_max_rows_per_window => 3, p_window_seconds => 10"
+pb=$(propose 12 "delete from orders where id between 1 and 3" "kept by the other session")
+pa=$(propose 12 "delete from orders where id between 4 and 6" "from an older snapshot")
+{ echo "begin isolation level repeatable read;"; echo "select agent_gate.dry_run($pa);"
+  echo "\\! touch $TMP9/held12"; echo "\\! sleep 2"; echo "select agent_gate.commit($pa);"; echo "commit;"; } \
+    | "$BIN/psql" -X -q -tA -U "${ROLE}12" -d "$DB" > "$TMP9/a12" 2>&1 &
+held 12
+commit 12 "$pb" >/dev/null
+wait
+check "12a. a verb under REPEATABLE READ is refused" "run only under READ COMMITTED" "$(cat "$TMP9/a12")"
+check "12b. so the budget is not read from an old snapshot: a superuser sees 3 rows gone" "37" \
+    "$(su "select count(*) from orders")"
+out12=$("$BIN/psql" -X -q -tA -U "${ROLE}12" -d "$DB" -c "set default_transaction_isolation = 'serializable'" \
+        -c "select agent_gate.dry_run($pa)" 2>&1 || true)
+check "12c. and under SERIALIZABLE, set by the agent itself" "run only under READ COMMITTED" "$out12"
+
 if [ "$failures" -eq 0 ]; then echo "budget: all checks passed"; else echo "budget: $failures FAILED"; exit 1; fi

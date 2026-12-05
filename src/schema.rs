@@ -1115,6 +1115,70 @@ BEGIN
     RETURN jsonb_build_object('agent', p_name, 'role', role_name,
         'effect', 'from its next connection the role is an ordinary role; its record stays');
 END $$;
+
+-- 0.4.5. The budget counts a write from the moment it is committed. Up to here it counted from when
+--    the verb STARTED (executions.started_at), and an agent decides how long its own verb takes and
+--    when its transaction commits. A verb that waited on a lock the agent held from another
+--    session -- its own table, a row, a transaction advisory lock -- or on pg_sleep() in its own
+--    statement, a queue of the agent's sessions behind its own row, or a transaction left open
+--    after the verb: each kept rows that the next write did not count (measured on 0.4.5 before
+--    this: 18 rows in one burst against a budget of 3; tests/budget.sh, cases 9 to 11). The
+--    library now writes one row here per agent and transaction at PRE_COMMIT -- after the deferred
+--    triggers, the last thing before the commit -- and the budget sums these. Append-only.
+CREATE TABLE agent_gate_internal.budget_spent (
+    agent text NOT NULL,
+    moved bigint NOT NULL CHECK (moved >= 0),
+    at    timestamptz NOT NULL
+);
+CREATE INDEX budget_spent_agent_at ON agent_gate_internal.budget_spent (agent, at) INCLUDE (moved);
+CREATE TRIGGER budget_spent_append_only BEFORE UPDATE OR DELETE ON agent_gate_internal.budget_spent
+    FOR EACH ROW EXECUTE FUNCTION agent_gate_internal._append_only();
+CREATE TRIGGER budget_spent_no_truncate BEFORE TRUNCATE ON agent_gate_internal.budget_spent
+    FOR EACH STATEMENT EXECUTE FUNCTION agent_gate_internal._append_only();
+SELECT pg_catalog.pg_extension_config_dump('agent_gate_internal.budget_spent', '');
+
+CREATE FUNCTION agent_gate_internal._spend(p_agent text, p_moved bigint)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, agent_gate_internal, pg_temp AS $$
+BEGIN
+    PERFORM agent_gate_internal._only_the_gate();
+    INSERT INTO agent_gate_internal.budget_spent (agent, moved, at)
+    VALUES (p_agent, p_moved, clock_timestamp());
+    RETURN p_moved;
+END $$;
+
+CREATE OR REPLACE FUNCTION agent_gate_internal._budget(p_agent text, p_lock boolean)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
+SET search_path = pg_catalog, agent_gate_internal, pg_temp AS $$
+DECLARE
+    v_budget integer;
+    v_window integer;
+    v_since  timestamptz;
+    v_from   timestamptz;
+    v_used   bigint;
+BEGIN
+    PERFORM agent_gate_internal._only_the_gate();
+    IF p_lock THEN
+        SELECT a.max_rows_per_window, a.window_seconds, a.budget_since INTO v_budget, v_window, v_since
+          FROM agent_gate_internal.agents a WHERE a.name = p_agent
+           FOR NO KEY UPDATE;
+    ELSE
+        SELECT a.max_rows_per_window, a.window_seconds, a.budget_since INTO v_budget, v_window, v_since
+          FROM agent_gate_internal.agents a WHERE a.name = p_agent;
+    END IF;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    -- The window's start is computed once and handed to the sum as a parameter, so the sum reads
+    -- budget_spent_agent_at whatever the window's length (tests/budget.sh, case 8). What this
+    -- transaction kept and has not committed yet the library adds itself.
+    v_from := greatest(clock_timestamp() - make_interval(secs => v_window),
+                       coalesce(v_since, '-infinity'));
+    EXECUTE 'SELECT coalesce(sum(s.moved), 0) FROM agent_gate_internal.budget_spent s
+              WHERE s.agent = $2 AND s.at > $1'
+       INTO v_used USING v_from, p_agent;
+    RETURN jsonb_build_object('budget', v_budget, 'used', v_used, 'window_seconds', v_window);
+END $$;
 "#,
     name = "record_functions",
     finalize

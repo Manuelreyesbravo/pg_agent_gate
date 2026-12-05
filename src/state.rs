@@ -47,6 +47,41 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 thread_local! {
     /// Rows the record wrote in this transaction, by the nesting level they were written at.
     static UNCOMMITTED: RefCell<Vec<(i32, String)>> = const { RefCell::new(Vec::new()) };
+    /// Rows an agent's kept writes moved in this transaction, by nesting level: what its budget
+    /// is charged at PRE_COMMIT (`take_spent`), and counted meanwhile by `spent_unrecorded`.
+    static SPENT: RefCell<Vec<(i32, String, i64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// An agent's write was kept: charge its budget when this transaction commits, not now. The
+/// window counts a write from when it can be seen; an agent decides how long its verb waits and
+/// when its transaction commits, so neither the verb's start nor its end is that moment.
+pub(crate) fn spend_at_commit(agent: &str, rows: i64) {
+    let level = unsafe { pg_sys::GetCurrentTransactionNestLevel() };
+    SPENT.with(|s| s.borrow_mut().push((level, agent.to_string(), rows)));
+}
+
+/// What this transaction already kept for `agent` and has not yet charged.
+pub(crate) fn spent_unrecorded(agent: &str) -> i64 {
+    SPENT.with(|s| {
+        s.borrow()
+            .iter()
+            .filter(|(_, a, _)| a == agent)
+            .map(|(_, _, r)| *r)
+            .sum()
+    })
+}
+
+/// Everything to charge at commit, one entry per agent; forgets it.
+pub(crate) fn take_spent() -> Vec<(String, i64)> {
+    let all: Vec<(i32, String, i64)> = SPENT.with(|s| s.borrow_mut().drain(..).collect());
+    let mut by_agent: Vec<(String, i64)> = Vec::new();
+    for (_, agent, rows) in all {
+        match by_agent.iter_mut().find(|(a, _)| *a == agent) {
+            Some((_, r)) => *r += rows,
+            None => by_agent.push((agent, rows)),
+        }
+    }
+    by_agent
 }
 
 /// The record wrote a row; `line` says what it was, on one line, if it has to be told.
@@ -274,8 +309,20 @@ pub(crate) unsafe extern "C-unwind" fn on_xact_event(
     _arg: *mut std::ffi::c_void,
 ) {
     use pg_sys::XactEvent::*;
+    // The last thing before the commit, after the deferred triggers: charge the budget. An error
+    // here aborts the transaction, and the writes with it.
+    if event == XACT_EVENT_PRE_COMMIT || event == XACT_EVENT_PRE_PREPARE {
+        crate::verbs::charge_budgets();
+    }
     if event == XACT_EVENT_ABORT {
         lost_to_abort(0, "the transaction");
+    }
+    if event == XACT_EVENT_COMMIT
+        || event == XACT_EVENT_PREPARE
+        || event == XACT_EVENT_ABORT
+        || event == XACT_EVENT_PARALLEL_ABORT
+    {
+        SPENT.with(|s| s.borrow_mut().clear());
     }
     if event == XACT_EVENT_COMMIT || event == XACT_EVENT_PREPARE {
         UNCOMMITTED.with(|u| u.borrow_mut().clear());
@@ -306,7 +353,15 @@ pub(crate) unsafe extern "C-unwind" fn on_subxact_event(
     let level = pg_sys::GetCurrentTransactionNestLevel();
     if event == SUBXACT_EVENT_ABORT_SUB {
         lost_to_abort(level, "a savepoint");
+        SPENT.with(|s| s.borrow_mut().retain(|(l, _, _)| *l < level));
     } else if event == SUBXACT_EVENT_COMMIT_SUB {
+        SPENT.with(|s| {
+            for (l, _, _) in s.borrow_mut().iter_mut() {
+                if *l >= level {
+                    *l = level - 1;
+                }
+            }
+        });
         UNCOMMITTED.with(|u| {
             for (l, _) in u.borrow_mut().iter_mut() {
                 if *l >= level {
