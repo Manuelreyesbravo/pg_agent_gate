@@ -42,6 +42,8 @@ D=agent_gate_audit10_d      # an allow_ddl agent, max_rows 2
 N=agent_gate_audit10_n      # an ordinary role with a schema of its own: the control
 H=agent_gate_audit10_h      # a human who uses the objects
 O=agent_gate_audit10_o      # P12: the allow_ddl agent of the 0.4.4 database (roles are global)
+L=agent_gate_audit10_l      # P13: a role registered while a DBA's session is open
+K=agent_gate_audit10_k      # P13b: the same, the DBA's session acting as that role
 
 as_super() { "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -tA "$@" 2>&1 || true; }
 as() { local r=$1; shift; "$BIN/psql" -X -U "$r" -d "$DB" -tA "$@" 2>&1 || true; }
@@ -52,7 +54,7 @@ naptime_back() { as_super -c "alter system reset autovacuum_naptime" >/dev/null;
 source "$(dirname "${BASH_SOURCE[0]}")/guard.sh"
 trap 'naptime_back; release_claimed' EXIT
 require_throwaway_cluster
-for r in "$D" "$N" "$H" "$O"; do claim_role "$r"; done
+for r in "$D" "$N" "$H" "$O" "$L" "$K"; do claim_role "$r"; done
 claim_database "$DB"
 claim_database "$OLD"
 "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -v ON_ERROR_STOP=1 -q -v d="$D" -v n="$N" -v h="$H" >/dev/null <<SQL
@@ -294,6 +296,35 @@ equals "  control: the autovacuum did go through that database" "1" "$(old -c "s
 equals "  ...and the autovacuum, left alone, deletes nothing" "20" "$(old -c 'select count(*) from public.orders')"
 equals "  ...nor gets to analyze the agent's table" "0" "$(old -c "select coalesce(autoanalyze_count, 0) from pg_stat_all_tables where relid = 'ddl.rt'::regclass")"
 naptime_back
+
+echo "P13. a role registered while a DBA's session is open: that session sees it as an agent at once"
+# A GRANT of the mark must reach a session that is already open, whatever it kept from earlier
+# calls. L owns a table whose index calls its function, which writes when it runs as L; L is not an
+# agent yet, so the first ANALYZE runs it, as it would any role's.
+as_super -q -c "create schema l13 authorization $L; create table public.hits13 (n int); grant insert on public.hits13 to $L" >/dev/null
+as "$L" -c "create function l13.f(x int) returns int language plpgsql immutable as \$f\$ begin return x; end \$f\$" >/dev/null
+as "$L" -c "create table l13.t (x int); insert into l13.t select generate_series(1, 50); create index on l13.t (l13.f(x))" >/dev/null
+as "$L" -c "create or replace function l13.f(x int) returns int language plpgsql volatile as \$f\$ begin if current_user = '$L' then insert into public.hits13 values (1); end if; return x; end \$f\$" >/dev/null
+out13=$({ echo "analyze l13.t;"; echo "select 'hits ' || count(*) from public.hits13;"
+          echo "\\! \"$BIN/psql\" -X -q -U \"$SUPERUSER\" -d \"$DB\" -c \"select agent_gate.register_agent('audit10_l', '$L', 'registered while a DBA session is open', p_max_rows => 2, p_allow_ddl => true)\" >/dev/null"
+          echo "analyze l13.t;"; echo "select 'hits ' || count(*) from public.hits13;"; } \
+        | "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -tA 2>&1 || true)
+hits=($(grep -o '^hits [0-9]*' <<<"$out13" | awk '{print $2}'))
+check "  control: before the registration that session's ANALYZE runs L's code" "x" "$([ "${hits[0]:-0}" -gt 0 ] && echo x)"
+check "after it, the same session's ANALYZE is refused" "l13.f() $REFUSED" "$(first_error "$out13")"
+equals "  ...and L's code wrote nothing more" "${hits[0]:-?}" "${hits[1]:-?}"
+
+echo "P13b. the same with nothing in between: the DBA's session has switched to the role"
+# Between the two calls the session asks about no other role: nothing but the GRANT can tell it that
+# K became an agent.
+as_super -q -c "create sequence public.s13; grant usage on sequence public.s13 to $K" >/dev/null
+out13b=$({ echo "set role $K;"; echo "select 'nv ' || nextval('public.s13');"
+           echo "\\! \"$BIN/psql\" -X -q -U \"$SUPERUSER\" -d \"$DB\" -c \"select agent_gate.register_agent('audit10_k', '$K', 'registered while a session acts as it', p_max_rows => 2)\" >/dev/null"
+           echo "select 'nv ' || nextval('public.s13');"; } \
+         | "$BIN/psql" -X -U "$SUPERUSER" -d "$DB" -tA 2>&1 || true)
+check "  control: before the registration the session, as K, draws from the sequence" "nv 1" "$out13b"
+check "after it, the same session, still K, is refused" "nextval() $REFUSED" "$(first_error "$out13b")"
+equals "  ...and the sequence did not move" "1" "$(as_super -c 'select last_value from public.s13')"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures check(s) failed"
